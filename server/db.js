@@ -398,16 +398,22 @@ function seedSampleData() {
     const story2Id = 'story_102';
     const story3Id = 'story_103';
 
+    // assigned_agent/assigned_model are written explicitly rather than left to
+    // the column DEFAULT. On a database created by an older build the stored DDL
+    // default is whatever the catalogue said then — CREATE TABLE / ALTER TABLE
+    // never rewrite a column that already exists — so an omitted column here
+    // silently seeds a retired id that only the next boot's repair cleans up.
+    // The catalogue is the source of truth at insert time, not at schema time.
     db.prepare(`
-        INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona)
-        VALUES 
-        (?, ?, ?, ?, 'STORY-101', 'SQLite DDL Schema & Seeder', 'As a developer I want a local SQLite database with relational tables so that BMAD context is stored deterministically', 'Given server startup, creates project.db with all 7 tables and seed data', 'DONE', 'winston'),
-        (?, ?, ?, ?, 'STORY-102', 'Express REST API Server', 'As a frontend UI I want REST endpoints for epics, stories, and tasks so that the dashboard syncs state in real time', 'GET/POST/PUT endpoints for all BMAD resources working', 'IN_PROGRESS', 'amelia'),
-        (?, ?, ?, ?, 'STORY-103', 'Kanban Board & Persona Log Viewer', 'As a vibe coder I want an interactive visual board to track story statuses and inspect AI persona SQL logs', 'Drag and drop or quick status toggle for stories, real time audit logs', 'IN_PROGRESS', 'mary')
+        INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model)
+        VALUES
+        (?, ?, ?, ?, 'STORY-101', 'SQLite DDL Schema & Seeder', 'As a developer I want a local SQLite database with relational tables so that BMAD context is stored deterministically', 'Given server startup, creates project.db with all 7 tables and seed data', 'DONE', 'winston', ?, ?),
+        (?, ?, ?, ?, 'STORY-102', 'Express REST API Server', 'As a frontend UI I want REST endpoints for epics, stories, and tasks so that the dashboard syncs state in real time', 'GET/POST/PUT endpoints for all BMAD resources working', 'IN_PROGRESS', 'amelia', ?, ?),
+        (?, ?, ?, ?, 'STORY-103', 'Kanban Board & Persona Log Viewer', 'As a vibe coder I want an interactive visual board to track story statuses and inspect AI persona SQL logs', 'Drag and drop or quick status toggle for stories, real time audit logs', 'IN_PROGRESS', 'mary', ?, ?)
     `).run(
-        story1Id, projId, epic1Id, sprintId,
-        story2Id, projId, epic1Id, sprintId,
-        story3Id, projId, epic2Id, sprintId
+        story1Id, projId, epic1Id, sprintId, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT),
+        story2Id, projId, epic1Id, sprintId, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT),
+        story3Id, projId, epic2Id, sprintId, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT)
     );
 
     // Seed Tasks

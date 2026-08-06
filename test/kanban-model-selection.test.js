@@ -86,7 +86,7 @@ function story(overrides = {}) {
             status: 'IN_PROGRESS',
             assigned_persona: 'amelia',
             assigned_agent: 'antigravity',
-            assigned_model: 'gemini-3.6-flash',
+            assigned_model: 'gemini-3.6-flash-high',
         },
         overrides
     );
@@ -166,7 +166,7 @@ describe('KanbanTab drawer reads the live story row', () => {
             initialSelectedStoryId: 'story_501',
         });
         assert.deepStrictEqual(agentSelect(before).selected, ['antigravity']);
-        assert.deepStrictEqual(modelSelect(before).selected, ['gemini-3.6-flash']);
+        assert.deepStrictEqual(modelSelect(before).selected, ['gemini-3.6-flash-high']);
 
         const closed = await renderKanban({
             stories: [story({ assigned_agent: 'claude-code', assigned_model: 'claude-opus-5' })],

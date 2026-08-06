@@ -1,5 +1,9 @@
 const db = require('../server/db');
 const { v4: uuidv4 } = require('uuid');
+// Supplied explicitly to the INSERT below rather than left to the stories column
+// DEFAULT, which on an existing database is frozen at whatever the catalogue
+// said when that database was created.
+const { DEFAULT_AGENT, defaultModelFor } = require('../server/model-catalog');
 
 const projId = 'proj_myvibe';
 const sprintId = 'sprint_01';
@@ -251,9 +255,9 @@ for (const s of canonicalStories) {
     } else {
         const storyId = `story_${s.key.toLowerCase().replace('.', '_').replace('-', '_')}`;
         db.prepare(`
-            INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(storyId, projId, epicId, sprintId, s.key, s.title, s.userStory, s.ac, s.status, s.persona);
+            INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(storyId, projId, epicId, sprintId, s.key, s.title, s.userStory, s.ac, s.status, s.persona, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT));
         addedCount++;
     }
 }

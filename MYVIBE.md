@@ -11,7 +11,7 @@
 | **Active Sprint** | Sprint 1: Bootstrap |
 | **Table Count** | 13 |
 | **DDL Size** | 7386 chars |
-| **Generated Date** | 2026-08-06T18:00:56.782Z |
+| **Generated Date** | 2026-08-06T19:41:55.290Z |
 | **Status** | ACTIVE |
 
 > **SYSTEM NOTICE FOR AI AGENTS:** This project persists all epics, stories, sprints, tasks, architecture invariants, and persona audit logs in the local SQLite database at `.vibe/project.db`. This file is auto-generated from the **live database schema** — do not edit it by hand; it is regenerated on every initialization and schema mutation.
@@ -298,7 +298,7 @@ CREATE INDEX IF NOT EXISTS idx_workflow_runs_story ON workflow_runs(story_id, cr
 | **Active/Backlog Stories** | 10 |
 | **Open Tasks** | 0 |
 | **Architecture Invariants** | 4 |
-| **Persona Audit Log Entries** | 62 |
+| **Persona Audit Log Entries** | 65 |
 
 ---
 

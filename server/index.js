@@ -251,10 +251,14 @@ app.post('/api/projects/init', (req, res) => {
                 VALUES (?, ?, ?, 'Project Initialization & Foundation', 'Set up project database context and core architecture', 1, 'IN_PROGRESS')
             `).run(epicId, projId, epicKey);
 
+            // The runner selection is supplied from the catalogue rather than
+            // left to the column DEFAULT: a database created by an older build
+            // still carries that build's default in its DDL, so an omitted
+            // column here seeds a retired id the next boot's repair has to undo.
             db.prepare(`
-                INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona)
-                VALUES (?, ?, ?, ?, ?, 'Initial Setup & Architecture Validation', 'As a developer, I want the project structure seeded in SQLite so that BMAD agents can operate immediately', 'Database tables seeded and verified', 'IN_PROGRESS', 'john')
-            `).run(storyId, projId, epicId, sprintId, storyKey);
+                INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model)
+                VALUES (?, ?, ?, ?, ?, 'Initial Setup & Architecture Validation', 'As a developer, I want the project structure seeded in SQLite so that BMAD agents can operate immediately', 'Database tables seeded and verified', 'IN_PROGRESS', 'john', ?, ?)
+            `).run(storyId, projId, epicId, sprintId, storyKey, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT));
 
             // 5. Audit Log
             auditLog(projId, persona, 'INIT',
@@ -625,13 +629,20 @@ app.post('/api/stories', (req, res) => {
             }
 
             const story_key = nextStoryKey();
+            // Both runner columns are written explicitly. Leaving them to the
+            // column DEFAULT looked equivalent and is not: the DDL default was
+            // frozen when the database was created, so on any project older than
+            // the current catalogue a new story is born holding a retired model
+            // id — accepted by the row, rejected by the CLI, and reconciled only
+            // by the next boot's repairRunnerSelections. In between, the row and
+            // the drawer disagree about what would be spawned.
             db.prepare(`
-                INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `).run(id, epic.project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona);
+                INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(id, epic.project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT));
 
             auditLog(epic.project_id, persona, 'REQUIREMENTS', `Created User Story ${story_key}: ${title}`,
-                `INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona) VALUES ('${sqlSafe(id)}', '${sqlSafe(epic.project_id)}', '${sqlSafe(epic_id)}', ${sprint_id ? `'${sqlSafe(sprint_id)}'` : 'NULL'}, '${sqlSafe(story_key)}', '${sqlSafe(title)}', '${sqlSafe(user_story_text)}', '${sqlSafe(acceptance_criteria)}', '${sqlSafe(status)}', '${sqlSafe(assigned_persona)}')`);
+                `INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model) VALUES ('${sqlSafe(id)}', '${sqlSafe(epic.project_id)}', '${sqlSafe(epic_id)}', ${sprint_id ? `'${sqlSafe(sprint_id)}'` : 'NULL'}, '${sqlSafe(story_key)}', '${sqlSafe(title)}', '${sqlSafe(user_story_text)}', '${sqlSafe(acceptance_criteria)}', '${sqlSafe(status)}', '${sqlSafe(assigned_persona)}', '${sqlSafe(DEFAULT_AGENT)}', '${sqlSafe(defaultModelFor(DEFAULT_AGENT))}')`);
 
             return db.prepare('SELECT * FROM stories WHERE id = ?').get(id);
         })();

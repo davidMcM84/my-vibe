@@ -194,7 +194,7 @@ describe('AC #1: workflow_configs and workflow_runs seeded in SQLite', () => {
         assert.throws(
             () => db.prepare(`
                 INSERT INTO workflow_configs (id, project_id, stage, workflow_name, runner_agent, runner_model, auto_trigger)
-                VALUES ('cfg_dupe', 'proj_myvibe', 'IN_PROGRESS', 'bmad-dev-story', 'antigravity', 'gemini-3.6-flash', 1)
+                VALUES ('cfg_dupe', 'proj_myvibe', 'IN_PROGRESS', 'bmad-dev-story', 'antigravity', 'gemini-3.6-flash-high', 1)
             `).run(),
             /UNIQUE/i,
             'UNIQUE(project_id, stage) must reject a second config for the same stage'
@@ -218,7 +218,7 @@ describe('AC #1: workflow_configs and workflow_runs seeded in SQLite', () => {
 
         db.prepare(`
             INSERT INTO workflow_runs (id, project_id, story_id, workflow_name, runner_agent, runner_model, status)
-            VALUES ('run_cascade', ?, ?, 'bmad-dev-story', 'antigravity', 'gemini-3.6-flash', 'PENDING')
+            VALUES ('run_cascade', ?, ?, 'bmad-dev-story', 'antigravity', 'gemini-3.6-flash-high', 'PENDING')
         `).run(story.project_id, story.id);
 
         db.prepare('DELETE FROM stories WHERE id = ?').run(story.id);
@@ -279,7 +279,7 @@ describe('AC #2: GET/PUT /api/workflow-configs', () => {
             stage: 'DONE',
             workflow_name: 'bmad-retrospective',
             runner_agent: 'antigravity',
-            runner_model: 'gemini-3.6-flash',
+            runner_model: 'gemini-3.6-flash-high',
             auto_trigger: false,
         });
 
@@ -341,7 +341,7 @@ describe('AC #2: GET/PUT /api/workflow-configs', () => {
 
         assert.strictEqual(status, 200);
         assert.strictEqual(body.data.runner_agent, 'antigravity');
-        assert.strictEqual(body.data.runner_model, 'gemini-3.6-flash');
+        assert.strictEqual(body.data.runner_model, 'gemini-3.6-flash-high');
         assert.strictEqual(body.data.auto_trigger, 1, 'auto_trigger must default to enabled');
     });
 

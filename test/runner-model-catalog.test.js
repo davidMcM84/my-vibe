@@ -34,17 +34,32 @@ const catalog = require(path.join(ROOT, 'server', 'model-catalog.js'));
 // Dedicated port band so this file can run alongside the other suites
 const PORT = 4400 + (process.pid % 90);
 
-// The ids that are already in successful use somewhere in the repo or in a live
-// database. Removing any of these from the catalogue silently breaks a config
-// that works today, so they are pinned here rather than derived.
+// The ids the installed CLIs actually accept, pinned rather than derived from
+// the catalogue so that dropping one is a test failure rather than a silent
+// change of what the dashboard offers.
+//
+// The Gemini ids are `agy models` verbatim, effort suffix included: the headless
+// CLI rejects a bare family name (`gemini-3.6-flash` → `invalid model selection
+// ... requires --effort`), which is why the earlier, suffix-less spellings were
+// retired outright rather than kept alongside these. `agy` also reports
+// claude-sonnet-4-6, claude-opus-4-6-thinking and gpt-oss-120b-medium; those are
+// deliberately not catalogued, so they are deliberately not pinned here.
 const MODELS_IN_USE = [
-    'gemini-3.6-flash',
     'gemini-3.6-flash-high',
-    'gemini-3.5-high',
-    'gemini-3.5-medium',
-    'gemini-3.5-low',
+    'gemini-3.6-flash-medium',
+    'gemini-3.6-flash-low',
+    'gemini-3.5-flash-high',
+    'gemini-3.5-flash-medium',
+    'gemini-3.5-flash-low',
+    'gemini-3.1-pro-high',
+    'gemini-3.1-pro-low',
     'claude-opus-5',
 ];
+
+// The spellings `agy` rejects. They were selectable before the CLI was verified
+// against, so a database in the field still holds them and the startup repair
+// still has to recognise them as gone.
+const RETIRED_MODELS = ['gemini-3.6-flash', 'gemini-3.5-high', 'gemini-3.5-medium', 'gemini-3.5-low'];
 
 // --- helpers -----------------------------------------------------------------
 
@@ -147,7 +162,7 @@ describe('shared/runner-catalog.json is the single source of truth', () => {
         }
         assert.strictEqual(
             catalog.defaultModelFor('antigravity'),
-            'gemini-3.6-flash',
+            'gemini-3.6-flash-high',
             "the server and DB seed default must stay antigravity's default"
         );
     });
@@ -156,6 +171,51 @@ describe('shared/runner-catalog.json is the single source of truth', () => {
         const known = new Set(CATALOG.agents.flatMap((a) => a.models.map((m) => m.id)));
         assert.ok(known.has('claude-fable-5'), 'the corrected id must be offered');
         assert.ok(!known.has('claude-fable'), 'the retired spelling must not remain selectable');
+    });
+
+    test('drops the effort-less Gemini spellings the agy CLI rejects', () => {
+        // Keeping them alongside the suffixed ids would leave a selectable
+        // option that fails at spawn time with `requires --effort` — the exact
+        // shape of failure the catalogue exists to make impossible.
+        const known = new Set(CATALOG.agents.flatMap((a) => a.models.map((m) => m.id)));
+        for (const id of RETIRED_MODELS) {
+            assert.ok(!known.has(id), `'${id}' is not a model agy accepts and must not be offered`);
+        }
+    });
+
+    test("custom offers the union of the other agents' models, as its $comment claims", () => {
+        // Not decoration: server/model-catalog.js builds MODEL_IDS from every
+        // agent's list, and that union is what an agent registered through
+        // MYVIBE_RUNNER_<AGENT>_COMMAND is validated against — nothing here can
+        // know which models an operator's own binary accepts. So `custom` holding
+        // the union is what keeps an env-registered runner able to name any model
+        // the product knows, and holding *only* the union is what stops a retired
+        // id surviving there for those agents alone. The $comment asserts this;
+        // this test is what makes the assertion true tomorrow as well as today.
+        const others = CATALOG.agents
+            .filter((a) => a.id !== 'custom')
+            .flatMap((a) => a.models.map((m) => m.id));
+
+        assert.deepStrictEqual(
+            [...modelIdsFor('custom')].sort(),
+            [...new Set(others)].sort(),
+            "custom's list must be exactly the union of the other agents'"
+        );
+    });
+
+    test("antigravity's list is exactly the Gemini ids agy reports, and no more", () => {
+        // `custom` may hold Claude ids because an operator's own runner might
+        // take them; antigravity is launched as `agy`, so its list is a closed
+        // transcription of that CLI's Gemini families.
+        assert.deepStrictEqual(
+            modelIdsFor('antigravity'),
+            MODELS_IN_USE.filter((id) => id.startsWith('gemini-')),
+            'the drawer, the workflows matrix and the CLI must agree on this list'
+        );
+        assert.ok(
+            !modelIdsFor('antigravity').some((id) => id.startsWith('claude-') || id.startsWith('gpt-')),
+            "agy's non-Gemini models are deliberately out of the catalogue"
+        );
     });
 });
 
@@ -194,8 +254,8 @@ describe('server/model-catalog.js membership and readers', () => {
             'an omitted field preserves the caller\'s fallback verbatim'
         );
         assert.deepStrictEqual(
-            catalog.readRunnerModel({ status: 'DONE' }, 'assigned_model', 'gemini-3.5-low'),
-            { value: 'gemini-3.5-low' }
+            catalog.readRunnerModel({ status: 'DONE' }, 'assigned_model', 'gemini-3.5-flash-low'),
+            { value: 'gemini-3.5-flash-low' }
         );
 
         const badAgent = catalog.readRunnerAgent({ runner_agent: 'gpt-runner' }, 'runner_agent');
@@ -205,7 +265,7 @@ describe('server/model-catalog.js membership and readers', () => {
 
         const badModel = catalog.readRunnerModel({ assigned_model: 'claude-3-5-sonnet' }, 'assigned_model');
         assert.strictEqual(typeof badModel.error, 'string');
-        assert.match(badModel.error, /gemini-3\.6-flash/, 'the message must name the allowed models');
+        assert.match(badModel.error, /gemini-3\.6-flash-high/, 'the message must name the allowed models');
 
         for (const blank of ['', '   ', 42, null]) {
             assert.strictEqual(
@@ -223,7 +283,7 @@ describe('server/model-catalog.js membership and readers', () => {
         const cross = catalog.readRunnerModel({ assigned_model: 'claude-opus-5' }, 'assigned_model', null, 'antigravity');
         assert.strictEqual(cross.value, undefined, 'a model no agent-selected CLI can run must not be stored');
         assert.match(cross.error, /antigravity/, 'the message must name the agent it narrowed to');
-        assert.match(cross.error, /gemini-3\.6-flash/, "the message must offer that agent's own models");
+        assert.match(cross.error, /gemini-3\.6-flash-high/, "the message must offer that agent's own models");
         assert.ok(!cross.error.includes('claude-fable-5'), "another agent's models must not be offered");
 
         assert.deepStrictEqual(
@@ -232,8 +292,8 @@ describe('server/model-catalog.js membership and readers', () => {
             'the same id is valid for the agent that actually offers it'
         );
         assert.deepStrictEqual(
-            catalog.readRunnerModel({ assigned_model: 'gemini-3.5-low' }, 'assigned_model', null, 'antigravity'),
-            { value: 'gemini-3.5-low' }
+            catalog.readRunnerModel({ assigned_model: 'gemini-3.5-flash-low' }, 'assigned_model', null, 'antigravity'),
+            { value: 'gemini-3.5-flash-low' }
         );
 
         // An agent registered through MYVIBE_RUNNER_<AGENT>_COMMAND has no
@@ -347,6 +407,27 @@ describe('the API rejects agents and models the catalogue does not know', () => 
 
     before(async () => {
         dir = freshDir();
+
+        // Boot once to lay down the schema, then put the *retired* default back
+        // on the two runner columns before the server that serves these tests
+        // starts. Folded into this block's existing fixture rather than given a
+        // server of its own, because every test here already needs a database
+        // whose stored values are catalogue-valid, and this only changes how
+        // they got that way. That is the state every database in the field is
+        // actually in:
+        // a column DEFAULT is written when the column is created and never
+        // revisited, so a project made before the agy CLI was verified against
+        // still has `gemini-3.6-flash` compiled into its DDL. The rows that
+        // inherit it are repaired on the next boot; what a write path does with
+        // it is the last test in this block.
+        scaffold(dir);
+        const aged = openDb(dir, {});
+        aged.exec('ALTER TABLE stories DROP COLUMN assigned_agent');
+        aged.exec('ALTER TABLE stories DROP COLUMN assigned_model');
+        aged.exec("ALTER TABLE stories ADD COLUMN assigned_agent TEXT DEFAULT 'antigravity'");
+        aged.exec("ALTER TABLE stories ADD COLUMN assigned_model TEXT DEFAULT 'gemini-3.6-flash'");
+        aged.close();
+
         const started = await startServer(dir, PORT);
         child = started.proc;
         base = started.url;
@@ -439,7 +520,7 @@ describe('the API rejects agents and models the catalogue does not know', () => 
         // The route deliberately does not validate the agent — an operator can
         // register one through MYVIBE_RUNNER_<AGENT>_COMMAND — but the model is
         // still judged against whichever agent will actually be spawned.
-        await api('PUT', `/api/stories/${storyId}`, { assigned_agent: 'antigravity', assigned_model: 'gemini-3.5-low' });
+        await api('PUT', `/api/stories/${storyId}`, { assigned_agent: 'antigravity', assigned_model: 'gemini-3.5-flash-low' });
 
         const { status, body } = await api('POST', `/api/stories/${storyId}/run-workflow`, {
             workflow_name: 'bmad-dev-story',
@@ -455,7 +536,7 @@ describe('the API rejects agents and models the catalogue does not know', () => 
         // up holding one the new agent cannot run.
         await api('PUT', `/api/stories/${storyId}`, {
             assigned_agent: 'antigravity',
-            assigned_model: 'gemini-3.5-low',
+            assigned_model: 'gemini-3.5-flash-low',
         });
 
         const { status, body } = await api('PUT', `/api/stories/${storyId}`, { assigned_agent: 'claude-code' });
@@ -513,11 +594,11 @@ describe('the API rejects agents and models the catalogue does not know', () => 
         assert.strictEqual(body.data.assigned_agent, 'antigravity');
         assert.strictEqual(
             body.data.assigned_model,
-            'gemini-3.6-flash',
+            'gemini-3.6-flash-high',
             "the new agent's own default takes over when it cannot run what was stored"
         );
         assert.notStrictEqual(body.data.assigned_model, 'claude-fable-5', 'a claude model must not survive the switch to antigravity');
-        assert.strictEqual((await story()).assigned_model, 'gemini-3.6-flash', 'the switch must be readable back');
+        assert.strictEqual((await story()).assigned_model, 'gemini-3.6-flash-high', 'the switch must be readable back');
     });
 
     test('PUT /api/stories/:id accepts a catalogued pair and stores it', async () => {
@@ -600,19 +681,47 @@ describe('the API rejects agents and models the catalogue does not know', () => 
         assert.strictEqual(body.data.runner_model, 'claude-opus-5', 'the run must carry the model that was asked for');
     });
 
+    test('POST /api/stories supplies the runner columns instead of inheriting a stale DDL default', async () => {
+        // Every INSERT INTO stories used to omit these two columns. On the aged
+        // schema this block boots against — see the before hook — that meant a
+        // story created *today* was born holding `gemini-3.6-flash`, an id the
+        // CLI rejects, which only the next boot's repair cleaned up. In between,
+        // the row and the drawer disagreed about what Run would spawn: exactly
+        // the divergence the catalogue exists to make impossible. The insert has
+        // to name the catalogue, because the DDL cannot be made to.
+        const { body: epics } = await api('GET', '/api/epics');
+        assert.ok(epics.data.length > 0, 'the scaffolded database must seed epics');
+
+        const { status, body } = await api('POST', '/api/stories', {
+            epic_id: epics.data[0].id,
+            title: 'Born after the catalogue changed',
+            user_story_text: 'As a reader I want the stored row and the drawer to agree',
+            acceptance_criteria: 'assigned_model names a model agy accepts',
+        });
+
+        assert.strictEqual(status, 201);
+        assert.strictEqual(body.data.assigned_agent, 'antigravity');
+        assert.strictEqual(
+            body.data.assigned_model,
+            'gemini-3.6-flash-high',
+            'the catalogue decides this at insert time, not the DDL written when the file was created'
+        );
+        assert.notStrictEqual(body.data.assigned_model, 'gemini-3.6-flash', 'the stale column default must not win');
+    });
+
     test('naming an agent in the run body without a model spawns that agent\'s default, not the story\'s model', async () => {
         // This is the route that actually launches a process, so a cross-family
         // pair formed here reaches the CLI verbatim. Overriding the agent for a
         // single run — the drawer's "run with…" — used to pair the chosen agent
         // with whatever model the story had stored, i.e. claude-code --model
-        // gemini-3.5-low. The spawn itself is suppressed by MYVIBE_RUNNER_DISABLED,
+        // gemini-3.5-flash-low. The spawn itself is suppressed by MYVIBE_RUNNER_DISABLED,
         // but the workflow_runs row records exactly what would have been spawned.
         const seed = await api('PUT', `/api/stories/${storyId}`, {
             assigned_agent: 'antigravity',
-            assigned_model: 'gemini-3.5-low',
+            assigned_model: 'gemini-3.5-flash-low',
         });
         assert.strictEqual(seed.status, 200, 'precondition: the story holds an antigravity-only model');
-        assert.strictEqual(seed.body.data.assigned_model, 'gemini-3.5-low');
+        assert.strictEqual(seed.body.data.assigned_model, 'gemini-3.5-flash-low');
 
         const { status, body } = await api('POST', `/api/stories/${storyId}/run-workflow`, {
             workflow_name: 'bmad-dev-story',
@@ -628,7 +737,7 @@ describe('the API rejects agents and models the catalogue does not know', () => 
         );
         assert.notStrictEqual(
             body.data.runner_model,
-            'gemini-3.5-low',
+            'gemini-3.5-flash-low',
             'the story\'s model belongs to another agent and must not be carried onto this run'
         );
 
@@ -691,13 +800,13 @@ describe('startup repairs stored values the catalogue no longer knows', () => {
 
         const repaired = first.stories.find((s) => s.id === stories[0]);
         assert.strictEqual(repaired.assigned_agent, 'antigravity', 'a valid agent is left alone');
-        assert.strictEqual(repaired.assigned_model, 'gemini-3.6-flash', "a retired model becomes its agent's default");
+        assert.strictEqual(repaired.assigned_model, 'gemini-3.6-flash-high', "a retired model becomes its agent's default");
 
         const reagented = first.stories.find((s) => s.id === stories[1]);
         assert.strictEqual(reagented.assigned_agent, 'antigravity', 'an unknown agent becomes the default agent');
         assert.strictEqual(
             reagented.assigned_model,
-            'gemini-3.6-flash',
+            'gemini-3.6-flash-high',
             "a model the repaired agent cannot run is repaired too — the pair has to be runnable, not merely catalogued"
         );
 
@@ -707,17 +816,71 @@ describe('startup repairs stored values the catalogue no longer knows', () => {
 
         const cfg = first.configs.find((c) => c.stage === 'IN_REVIEW');
         assert.strictEqual(cfg.runner_agent, 'antigravity');
-        assert.strictEqual(cfg.runner_model, 'gemini-3.6-flash');
+        assert.strictEqual(cfg.runner_model, 'gemini-3.6-flash-high');
 
         // The repair rewrites configuration the user chose, so it must not do so
         // silently: every other mutation in this codebase leaves an audit entry,
         // and this one runs before seeding, so stdout is the trace.
         assert.match(boot1.stdout, /stories\./, 'the log must name the table and row it rewrote');
         assert.match(boot1.stdout, /claude-3-5-sonnet/, 'the log must show the value that was replaced');
-        assert.match(boot1.stdout, /gemini-3\.6-flash/, 'the log must show what replaced it');
+        assert.match(boot1.stdout, /gemini-3\.6-flash-high/, 'the log must show what replaced it');
         assert.ok(boot1.stdout.includes(stories[0]), 'the log must identify the repaired row');
 
         // Boot 2 — idempotent: nothing at all changes, updated_at included.
+        const boot2 = scaffold(dir);
+        assert.deepStrictEqual(snapshot(dir), first, 'a second boot after a repair must write nothing');
+        assert.ok(!/Repaired runner selection/.test(boot2.stdout), 'a no-op boot must not announce repairs');
+    });
+
+    test('every retired spelling is repaired to its agent\'s current default', (t) => {
+        // RETIRED_MODELS otherwise only drives absence-from-catalogue checks,
+        // which prove a field database's rows will be *rejected*, not that they
+        // will be *fixed*. These ids are what an installed dashboard is holding
+        // right now — gemini-3.6-flash was the seeded default until the agy CLI
+        // was verified against — so the boot repair is the whole upgrade path,
+        // and it is exercised here end to end rather than assumed.
+        const dir = freshDir();
+        t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+        scaffold(dir);
+
+        // One dedicated row per retired id rather than reusing the seeded
+        // stories, so the case does not quietly stop covering a spelling the day
+        // the seed data changes size.
+        const seed = openDb(dir, {});
+        const projId = seed.prepare('SELECT id FROM projects LIMIT 1').get().id;
+        const epicId = seed.prepare('SELECT id FROM epics LIMIT 1').get().id;
+        const fixtures = RETIRED_MODELS.map((model, i) => {
+            const id = `story_retired_${i}`;
+            seed.prepare(`
+                INSERT INTO stories (id, project_id, epic_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model)
+                VALUES (?, ?, ?, ?, ?, 'n/a', 'n/a', 'BACKLOG', 'amelia', 'antigravity', ?)
+            `).run(id, projId, epicId, `STORY-R${i}`, `Row still holding ${model}`, model);
+            return { id, model };
+        });
+        seed.prepare('UPDATE workflow_configs SET runner_agent = ?, runner_model = ? WHERE stage = ?')
+            .run('antigravity', 'gemini-3.5-low', 'IN_PROGRESS');
+        seed.close();
+
+        const boot = scaffold(dir);
+        const first = snapshot(dir);
+
+        for (const { id, model } of fixtures) {
+            const row = first.stories.find((s) => s.id === id);
+            assert.strictEqual(row.assigned_agent, 'antigravity', `${model} sat on a valid agent, which must survive`);
+            assert.strictEqual(
+                row.assigned_model,
+                'gemini-3.6-flash-high',
+                `'${model}' must become antigravity's current default, not stay selectable`
+            );
+            assert.ok(boot.stdout.includes(model), `the repair must name the value it replaced ('${model}')`);
+        }
+
+        const cfg = first.configs.find((c) => c.stage === 'IN_PROGRESS');
+        assert.strictEqual(cfg.runner_model, 'gemini-3.6-flash-high', 'a stage config is repaired on the same pass');
+
+        // "Second boot writes nothing" is the other half of the matrix row, and
+        // it is what makes this an upgrade rather than a rewrite on every start.
         const boot2 = scaffold(dir);
         assert.deepStrictEqual(snapshot(dir), first, 'a second boot after a repair must write nothing');
         assert.ok(!/Repaired runner selection/.test(boot2.stdout), 'a no-op boot must not announce repairs');
@@ -739,11 +902,11 @@ describe('startup repairs stored values the catalogue no longer knows', () => {
         // union check waved this through, leaving a pair the drawer rendered as
         // one thing and the runner spawned as another.
         seed.prepare('UPDATE stories SET assigned_agent = ?, assigned_model = ? WHERE id = ?')
-            .run('claude-code', 'gemini-3.5-low', stories[1]);
+            .run('claude-code', 'gemini-3.5-flash-low', stories[1]);
         // Values the catalogue accepts but in a shape no write path produces:
         // the API lowercases agents and trims models.
         seed.prepare('UPDATE workflow_configs SET runner_agent = ?, runner_model = ? WHERE stage = ?')
-            .run('  Antigravity ', '  gemini-3.5-low  ', 'BACKLOG');
+            .run('  Antigravity ', '  gemini-3.5-flash-low  ', 'BACKLOG');
         seed.close();
 
         scaffold(dir);
@@ -763,7 +926,7 @@ describe('startup repairs stored values the catalogue no longer knows', () => {
 
         const canonical = first.configs.find((c) => c.stage === 'BACKLOG');
         assert.strictEqual(canonical.runner_agent, 'antigravity', 'agent ids are stored lowercased, as the API stores them');
-        assert.strictEqual(canonical.runner_model, 'gemini-3.5-low', 'model ids are trimmed but never recased — the CLI takes them verbatim');
+        assert.strictEqual(canonical.runner_model, 'gemini-3.5-flash-low', 'model ids are trimmed but never recased — the CLI takes them verbatim');
 
         scaffold(dir);
         assert.deepStrictEqual(snapshot(dir), first, 'the canonical form is itself a fixed point');

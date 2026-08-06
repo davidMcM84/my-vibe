@@ -5,13 +5,17 @@
     {
       "id": "antigravity",
       "label": "Antigravity",
-      "defaultModel": "gemini-3.6-flash",
+      "$comment": "Exactly the ids `agy models` reports for the Gemini families, verbatim. The headless CLI rejects a family name without its effort suffix — `--model gemini-3.6-flash` exits with `invalid model selection ... requires --effort` — so the effort is part of the id here rather than a separate flag the runner would have to assemble. `agy` also offers claude-sonnet-4-6, claude-opus-4-6-thinking and gpt-oss-120b-medium; those are deliberately not catalogued, because routing Claude work through Antigravity's billing is a product decision, not a config one.",
+      "defaultModel": "gemini-3.6-flash-high",
       "models": [
-        { "id": "gemini-3.6-flash", "label": "Gemini 3.6 Flash (Default)" },
         { "id": "gemini-3.6-flash-high", "label": "Gemini 3.6 Flash (High)" },
-        { "id": "gemini-3.5-high", "label": "Gemini 3.5 (High)" },
-        { "id": "gemini-3.5-medium", "label": "Gemini 3.5 (Medium)" },
-        { "id": "gemini-3.5-low", "label": "Gemini 3.5 (Low)" }
+        { "id": "gemini-3.6-flash-medium", "label": "Gemini 3.6 Flash (Medium)" },
+        { "id": "gemini-3.6-flash-low", "label": "Gemini 3.6 Flash (Low)" },
+        { "id": "gemini-3.5-flash-high", "label": "Gemini 3.5 Flash (High)" },
+        { "id": "gemini-3.5-flash-medium", "label": "Gemini 3.5 Flash (Medium)" },
+        { "id": "gemini-3.5-flash-low", "label": "Gemini 3.5 Flash (Low)" },
+        { "id": "gemini-3.1-pro-high", "label": "Gemini 3.1 Pro (High)" },
+        { "id": "gemini-3.1-pro-low", "label": "Gemini 3.1 Pro (Low)" }
       ]
     },
     {
@@ -26,11 +30,17 @@
     {
       "id": "custom",
       "label": "Custom Runner",
-      "defaultModel": "gemini-3.6-flash",
+      "$comment": "The catch-all for a runner registered through MYVIBE_RUNNER_CUSTOM_COMMAND. Its list is the union of the other two agents', so it must be re-Gemini'd whenever antigravity's is: server/model-catalog.js:86 builds MODEL_IDS from every agent's models, and that union is what an uncatalogued, env-registered agent is validated against. Leaving a retired id here would keep it accepted for those agents alone.",
+      "defaultModel": "gemini-3.6-flash-high",
       "models": [
-        { "id": "gemini-3.6-flash", "label": "Gemini 3.6 Flash (Default)" },
         { "id": "gemini-3.6-flash-high", "label": "Gemini 3.6 Flash (High)" },
-        { "id": "gemini-3.5-high", "label": "Gemini 3.5 (High)" },
+        { "id": "gemini-3.6-flash-medium", "label": "Gemini 3.6 Flash (Medium)" },
+        { "id": "gemini-3.6-flash-low", "label": "Gemini 3.6 Flash (Low)" },
+        { "id": "gemini-3.5-flash-high", "label": "Gemini 3.5 Flash (High)" },
+        { "id": "gemini-3.5-flash-medium", "label": "Gemini 3.5 Flash (Medium)" },
+        { "id": "gemini-3.5-flash-low", "label": "Gemini 3.5 Flash (Low)" },
+        { "id": "gemini-3.1-pro-high", "label": "Gemini 3.1 Pro (High)" },
+        { "id": "gemini-3.1-pro-low", "label": "Gemini 3.1 Pro (Low)" },
         { "id": "claude-opus-5", "label": "Claude Opus 5" },
         { "id": "claude-fable-5", "label": "Claude Fable 5" }
       ]

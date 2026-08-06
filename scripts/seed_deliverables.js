@@ -1,5 +1,10 @@
 const db = require('../server/db');
 const { v4: uuidv4 } = require('uuid');
+// The runner selection is written explicitly below rather than left to the
+// stories column DEFAULT: on a database created by an older build that default
+// is still the id the catalogue carried then, and a seeded story would be born
+// pointing at a model the CLI no longer accepts.
+const { DEFAULT_AGENT, defaultModelFor } = require('../server/model-catalog');
 
 const projId = 'proj_myvibe';
 const sprintId = 'sprint_01';
@@ -83,9 +88,9 @@ for (const s of storiesEpic6) {
     const existing = db.prepare('SELECT id FROM stories WHERE story_key = ?').get(s.key);
     if (!existing) {
         db.prepare(`
-            INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'IN_PROGRESS', 'john')
-        `).run('story_' + uuidv4().slice(0, 8), projId, targetEpic6Id, sprintId, s.key, s.title, s.text, s.ac);
+            INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'IN_PROGRESS', 'john', ?, ?)
+        `).run('story_' + uuidv4().slice(0, 8), projId, targetEpic6Id, sprintId, s.key, s.title, s.text, s.ac, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT));
     }
 }
 
@@ -93,9 +98,9 @@ for (const s of storiesEpic7) {
     const existing = db.prepare('SELECT id FROM stories WHERE story_key = ?').get(s.key);
     if (!existing) {
         db.prepare(`
-            INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'IN_PROGRESS', 'john')
-        `).run('story_' + uuidv4().slice(0, 8), projId, targetEpic7Id, sprintId, s.key, s.title, s.text, s.ac);
+            INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'IN_PROGRESS', 'john', ?, ?)
+        `).run('story_' + uuidv4().slice(0, 8), projId, targetEpic7Id, sprintId, s.key, s.title, s.text, s.ac, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT));
     }
 }
 

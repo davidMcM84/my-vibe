@@ -67,8 +67,54 @@ if (mode === 'hang') {
 }
 `;
 
+// A second fake CLI standing in for `agy --output-format stream-json`: it takes
+// its prompt as an argument rather than on stdin, emits NDJSON, and exits with a
+// line it never terminated — the three behaviours that separate this spawn shape
+// from the claude-code one.
+const FAKE_STREAM_AGENT_SOURCE = `
+const args = process.argv.slice(2);
+const prompt = args[args.indexOf('--prompt') + 1] || '';
+
+// A marker rather than the prompt itself: what is being proven is that argv
+// carried the directive, and echoing it back would put it in the log this very
+// test asserts it stays out of.
+const marker = prompt.includes('/bmad-dev-story') ? 'PROMPT-ARG-OK' : 'PROMPT-ARG-MISSING';
+
+// An agent taking its prompt in argv must be given *nothing* on stdin — agy
+// fails outright when it finds a prompt there. Counted the same way the
+// stdin-fed fake counts it, so the claim is measured rather than assumed. The
+// runner closes the pipe, so 'end' fires with a byte count of zero.
+let stdinBytes = 0;
+process.stdin.on('data', (d) => { stdinBytes += d.length; });
+process.stdin.on('end', () => { process.stdout.write('FAKE-STREAM stdin-bytes=' + stdinBytes + '\\n'); });
+
+// Opt-in, because this line is the one thing in this fake that must NOT be
+// rendered, and the other cases assert no NDJSON survives into the log at all.
+if (args.includes('--emit-stderr-event')) {
+    process.stderr.write(JSON.stringify({
+        event: 'result',
+        result: { status: 'STDERR-MUST-NOT-RENDER', response: 'stderr is not NDJSON' },
+    }) + '\\n');
+}
+
+process.stdout.write(JSON.stringify({
+    event: 'init',
+    init: { model: args[args.indexOf('--model') + 1] || 'unset', tools: ['read'], permission_mode: 'always-proceed' },
+}) + '\\n');
+// Not JSON, and the sort of line a real failure prints.
+process.stdout.write('FAKE-STREAM banner line\\n');
+process.stdout.write(JSON.stringify({
+    event: 'step_update',
+    step_update: { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: marker, duration_seconds: 0.1 },
+}) + '\\n');
+// Deliberately unterminated: only flush() releases this.
+process.stdout.write('FAKE-STREAM trailing-partial');
+setTimeout(() => process.exit(0), 60);
+`;
+
 let workdir;
 let fakeAgent;
+let fakeStreamAgent;
 let db;
 let runner;
 let storyId;
@@ -110,6 +156,8 @@ before(() => {
     workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'myvibe-runner-'));
     fakeAgent = path.join(workdir, 'fake-agent.js');
     fs.writeFileSync(fakeAgent, FAKE_AGENT_SOURCE, 'utf8');
+    fakeStreamAgent = path.join(workdir, 'fake-stream-agent.js');
+    fs.writeFileSync(fakeStreamAgent, FAKE_STREAM_AGENT_SOURCE, 'utf8');
 
     // db.js binds .vibe/project.db to the cwd it is first required from
     process.chdir(workdir);
@@ -126,10 +174,41 @@ before(() => {
     registerFakeAgent('test-ok', 'ok');
     registerFakeAgent('test-fail', 'fail');
     registerFakeAgent('test-hang', 'hang');
+
+    // The agy-shaped agent: prompt in argv, stream-json on stdout. Registered
+    // through the same env contract, so the spawn path exercised is production's.
+    process.env.MYVIBE_RUNNER_TEST_STREAM_COMMAND = process.execPath;
+    process.env.MYVIBE_RUNNER_TEST_STREAM_ARGS = JSON.stringify([
+        fakeStreamAgent, '--prompt', '{prompt}', '--model', '{model}', '--output-format', 'stream-json',
+    ]);
+    // The same CLI without the flag: the formatter must be bypassed, not guessed at.
+    process.env.MYVIBE_RUNNER_TEST_RAWSTREAM_COMMAND = process.execPath;
+    process.env.MYVIBE_RUNNER_TEST_RAWSTREAM_ARGS = JSON.stringify([
+        fakeStreamAgent, '--prompt', '{prompt}', '--model', '{model}',
+    ]);
+    // And once more with two things at once: the *joined* spelling of the format
+    // flag, and a stream-json event written to stderr. They share a registration
+    // because they are two readings of the same resolved argv — which channel
+    // the formatter is applied to, and which spellings select it — so one run
+    // establishes both without either assertion weakening the other.
+    process.env.MYVIBE_RUNNER_TEST_STDERRSTREAM_COMMAND = process.execPath;
+    process.env.MYVIBE_RUNNER_TEST_STDERRSTREAM_ARGS = JSON.stringify([
+        fakeStreamAgent, '--prompt', '{prompt}', '--model', '{model}',
+        '--output-format=stream-json', '--emit-stderr-event',
+    ]);
 });
 
 after(() => {
     try { if (runner) runner.cancelAllRuns(); } catch (e) { /* nothing live */ }
+    // The suite mutates the real process environment to register its fakes, and
+    // node:test runs every file's `before` hooks in one process for a single
+    // `node --test` invocation. A leaked MYVIBE_RUNNER_* variable would make
+    // another file's agent resolve to this file's fake CLI, so the registrations
+    // are torn down with the same discipline MYVIBE_RUNNER_TIMEOUT_MS gets.
+    for (const key of Object.keys(process.env)) {
+        if (key.startsWith('MYVIBE_RUNNER_TEST_')) delete process.env[key];
+    }
+    delete process.env.MYVIBE_RUNNER_TIMEOUT_MS;
     process.chdir(REPO_ROOT);
     try { fs.rmSync(workdir, { recursive: true, force: true }); } catch (e) { /* windows lock */ }
 });
@@ -148,10 +227,171 @@ describe('AC #1: agent command registry resolves a real CLI with a chosen model'
     });
 
     test('antigravity resolves with its own model argument', () => {
-        const spec = runner.resolveRunnerCommand('antigravity', 'gemini-3.6-flash', {
+        const spec = runner.resolveRunnerCommand('antigravity', 'gemini-3.6-flash-high', {
             commandOverride: process.execPath,
         });
-        assert.ok(spec.args.includes('gemini-3.6-flash'), `model should reach argv: ${spec.args.join(' ')}`);
+        assert.ok(spec.args.includes('gemini-3.6-flash-high'), `model should reach argv: ${spec.args.join(' ')}`);
+    });
+
+    test('antigravity launches the headless agy CLI, not the IDE', () => {
+        // `antigravity` on PATH is the IDE launcher: pointing a Run button at it
+        // opened a window and executed nothing, which is the defect this shape
+        // exists to close. The headless binary is `agy`.
+        assert.equal(runner.RUNNER_AGENTS.antigravity.command, 'agy');
+        assert.notEqual(runner.RUNNER_AGENTS.antigravity.command, 'antigravity');
+    });
+
+    test('the antigravity prompt travels in argv, because agy -p refuses it on stdin', () => {
+        // `printf ... | agy -p` fails with `flag needs an argument: -p`, and with
+        // no prompt argument the flag swallows whatever follows it — which is how
+        // `-p --model {model}` silently dropped both the prompt and the model.
+        const spec = runner.resolveRunnerCommand('antigravity', 'gemini-3.6-flash-high', {
+            commandOverride: process.execPath,
+        });
+
+        assert.equal(spec.promptVia, 'arg');
+        assert.equal(spec.shell, false, 'a prompt in argv is only safe without a shell to interpolate through');
+        assert.equal(spec.args[spec.args.indexOf('-p') + 1], '{prompt}', '-p must be given its argument');
+        assert.equal(
+            spec.args[spec.args.indexOf('--output-format') + 1],
+            'stream-json',
+            'the log formatter is selected by this flag being present in the resolved argv',
+        );
+    });
+
+    /** The Go duration `--print-timeout` was given, for a run held to `timeoutMs`. */
+    function printTimeoutFor(opts) {
+        const spec = runner.resolveRunnerCommand('antigravity', 'gemini-3.6-flash-high', {
+            commandOverride: process.execPath,
+            ...opts,
+        });
+        return spec.args[spec.args.indexOf('--print-timeout') + 1];
+    }
+
+    test('--print-timeout carries the run\'s own budget, minus a margin to report in', () => {
+        // agy's own print-timeout defaults to five minutes, well inside the
+        // runner's 30-minute budget, so the child used to give up first while the
+        // runner still considered the run healthy.
+        //
+        // The two values are deliberately *not* equal: identical deadlines put
+        // the child's own timeout and killChild in a race, and which one won
+        // decided whether the log said `timed out` or showed a bare non-zero
+        // exit. Ten percent of the budget is held back, capped at 30s.
+        assert.equal(printTimeoutFor({ timeoutMs: 600000 }), '570s');
+
+        // Omitting it resolves the same way the kill timer does, so a caller with
+        // no opinion still gets a matched pair rather than a second constant.
+        process.env.MYVIBE_RUNNER_TIMEOUT_MS = '90000';
+        try {
+            assert.equal(printTimeoutFor({}), '81s');
+        } finally {
+            delete process.env.MYVIBE_RUNNER_TIMEOUT_MS;
+        }
+
+        // A sub-second budget must not round to `0s` — Go reads that as "no
+        // timeout", the exact opposite of what was asked for — so the margin is
+        // given up before the floor is.
+        assert.equal(printTimeoutFor({ timeoutMs: 400 }), '1s');
+    });
+
+    test('a budget that is not a duration falls back instead of reaching argv', () => {
+        // `Number(x) > 0` admitted both of these. Infinity survived SAFE_ARG
+        // (letters are allowed) and reached the child as the literal `Infinitys`;
+        // anything past setTimeout's 32-bit ceiling was clamped into firing at
+        // once, killing the run on the spot. Both are typos, so the answer is the
+        // next source of a budget, not a failed run.
+        const fallback = printTimeoutFor({ timeoutMs: 30 * 60 * 1000 });
+
+        assert.equal(printTimeoutFor({ timeoutMs: Infinity }), fallback);
+        assert.equal(printTimeoutFor({ timeoutMs: NaN }), fallback);
+        assert.equal(printTimeoutFor({ timeoutMs: 1e12 }), fallback);
+        assert.ok(!/Infinity|NaN/.test(fallback), `no non-number may reach argv: ${fallback}`);
+
+        // The environment override is read through the same gate.
+        for (const bad of ['Infinity', '1e12', 'soon']) {
+            process.env.MYVIBE_RUNNER_TIMEOUT_MS = bad;
+            try {
+                assert.equal(printTimeoutFor({}), fallback, `MYVIBE_RUNNER_TIMEOUT_MS='${bad}' must not be honoured`);
+            } finally {
+                delete process.env.MYVIBE_RUNNER_TIMEOUT_MS;
+            }
+        }
+    });
+
+    test('an agy installed as a .cmd shim fails at resolve time, naming its template', () => {
+        // The shipped template carries {prompt}, so this failure is not an
+        // operator mistake — the message has to say where the template came from
+        // and how to replace it, not assume an override was written.
+        const shim = path.join(workdir, 'agy-shim.cmd');
+        fs.writeFileSync(shim, '@echo off\r\n', 'utf8');
+        assert.throws(
+            () => runner.resolveRunnerCommand('antigravity', 'gemini-3.6-flash-high', { commandOverride: shim }),
+            (err) => {
+                assert.equal(err.code, 'RUNNER_UNSAFE_ARG');
+                assert.match(err.message, /built-in template for 'antigravity'/);
+                assert.match(err.message, /MYVIBE_RUNNER_ANTIGRAVITY_ARGS/, 'the message must name the override that replaces it');
+                assert.match(err.message, /MYVIBE_RUNNER_ANTIGRAVITY_COMMAND/, 'and the one that points at a real executable');
+                return true;
+            },
+        );
+    });
+
+    test('an _ARGS override that drops {prompt} from an argv-prompt agent fails loudly', () => {
+        // Aimed at antigravity specifically, because that is the only agent where
+        // the failure exists: its registry entry declares promptVia 'arg', so a
+        // template with no slot leaves argv untouched, skips the stdin branch,
+        // and closes an empty pipe. The child ran with no task, exited 0, and the
+        // run was recorded COMPLETED. An agent with no registry entry falls back
+        // to stdin and is never in danger, which is why testing one proved
+        // nothing.
+        //
+        // Falling back to stdin here is not an option either: `agy -p` fails
+        // outright on a prompt it finds there.
+        process.env.MYVIBE_RUNNER_ANTIGRAVITY_ARGS = JSON.stringify(['-p', '--model', '{model}']);
+        try {
+            assert.throws(
+                () => runner.resolveRunnerCommand('antigravity', 'gemini-3.6-flash-high', {
+                    commandOverride: process.execPath,
+                }),
+                (err) => {
+                    assert.equal(err.code, 'RUNNER_PROMPT_SLOT');
+                    assert.match(err.message, /MYVIBE_RUNNER_ANTIGRAVITY_ARGS/, 'the message must name the variable to fix');
+                    assert.match(err.message, /\{prompt\}/, 'and show the slot that is missing');
+                    return true;
+                },
+            );
+        } finally {
+            delete process.env.MYVIBE_RUNNER_ANTIGRAVITY_ARGS;
+        }
+    });
+
+    test('{prompt} buried inside a longer argument is refused, not passed through', () => {
+        // Substitution replaces whole argv elements, so `--prompt={prompt}` used
+        // to hand the CLI the literal placeholder while stdin was already closed
+        // — the same silent no-op as a missing slot, reached by a template that
+        // looks correct.
+        process.env.MYVIBE_RUNNER_TEST_JOINED_COMMAND = process.execPath;
+        process.env.MYVIBE_RUNNER_TEST_JOINED_ARGS = JSON.stringify([fakeAgent, '--prompt={prompt}']);
+        assert.throws(
+            () => runner.resolveRunnerCommand('test-joined', 'm'),
+            (err) => {
+                assert.equal(err.code, 'RUNNER_PROMPT_SLOT');
+                assert.match(err.message, /argv element of its own/, 'the message must say what shape is required');
+                assert.match(err.message, /--prompt=\{prompt\}/, 'and quote the element it objected to');
+                return true;
+            },
+        );
+    });
+
+    test('an agent with no registry entry and no slot still takes the prompt on stdin', () => {
+        // The other half of the rule: only an agent whose CLI is known to need
+        // argv is held to a slot. An operator-registered runner has no declared
+        // promptVia, so a template without one is a legitimate stdin agent.
+        process.env.MYVIBE_RUNNER_TEST_NOSLOT_COMMAND = process.execPath;
+        process.env.MYVIBE_RUNNER_TEST_NOSLOT_ARGS = JSON.stringify([fakeAgent, '--mode', 'ok', '--model', '{model}']);
+        const spec = runner.resolveRunnerCommand('test-noslot', 'm');
+        assert.equal(spec.promptVia, 'stdin', 'no slot means the prompt has to reach the child some other way');
+        assert.ok(!spec.args.includes('{prompt}'));
     });
 
     test('both first-class agents ship a default command in the registry', () => {
@@ -239,7 +479,7 @@ describe('AC #1: triggerWorkflowRun starts a background process and returns imme
             storyId,
             workflowName: 'bmad-dev-story',
             runnerAgent: 'test-hang',
-            runnerModel: 'gemini-3.6-flash',
+            runnerModel: 'gemini-3.6-flash-high',
         });
         t.after(() => runner.cancelWorkflowRun(run.id));
 
@@ -248,7 +488,7 @@ describe('AC #1: triggerWorkflowRun starts a background process and returns imme
         assert.equal(run.story_id, storyId);
         assert.equal(run.workflow_name, 'bmad-dev-story');
         assert.equal(run.runner_agent, 'test-hang');
-        assert.equal(run.runner_model, 'gemini-3.6-flash');
+        assert.equal(run.runner_model, 'gemini-3.6-flash-high');
 
         const persisted = readRun(run.id);
         assert.ok(persisted, 'the run must be readable from the database immediately');
@@ -283,7 +523,7 @@ describe('AC #1: triggerWorkflowRun starts a background process and returns imme
 
         assert.equal(run.runner_agent, 'claude-code');
         assert.equal(run.runner_model, 'claude-opus-5', "the default must be resolved per-agent");
-        assert.notEqual(run.runner_model, 'gemini-3.6-flash', 'the default agent\'s model must not leak onto another family');
+        assert.notEqual(run.runner_model, 'gemini-3.6-flash-high', 'the default agent\'s model must not leak onto another family');
         assert.equal(readRun(run.id).runner_model, 'claude-opus-5', 'and the persisted row must agree');
 
         // The same call for the default agent still yields its own default, so
@@ -291,7 +531,7 @@ describe('AC #1: triggerWorkflowRun starts a background process and returns imme
         const other = await runner.triggerWorkflowRun({
             projectId, storyId, workflowName: 'bmad-dev-story', runnerAgent: 'antigravity', runnerModel: '   ',
         });
-        assert.equal(other.runner_model, 'gemini-3.6-flash');
+        assert.equal(other.runner_model, 'gemini-3.6-flash-high');
     });
 
     test('all three BMAD workflows are runnable', async () => {
@@ -330,6 +570,111 @@ describe('AC #2: log capture is incremental, not a single flush at exit', () => 
         const done = await waitForTerminal(run.id);
         assert.ok(done.logs.includes('PROMPT-OK'), `child did not receive the directive on stdin: ${done.logs}`);
         assert.ok(!done.logs.includes('stdin-bytes=0'), 'stdin should not be empty');
+    });
+
+    test('a stream-json agent gets its prompt in argv and its NDJSON rendered', async () => {
+        const run = await runner.triggerWorkflowRun({
+            projectId, storyId, workflowName: 'bmad-dev-story', runnerAgent: 'test-stream', runnerModel: 'model-s',
+        });
+        const done = await waitForTerminal(run.id);
+        assert.equal(done.status, 'COMPLETED', done.logs);
+
+        assert.ok(done.logs.includes('PROMPT-ARG-OK'), `the directive must reach argv: ${done.logs}`);
+        // Two separate facts, and only one of them used to be measured: `agy -p`
+        // fails with `flag needs an argument: -p` if it *also* finds a prompt on
+        // stdin, so the pipe has to be closed empty, not merely closed.
+        assert.ok(
+            done.logs.includes('FAKE-STREAM stdin-bytes=0'),
+            `nothing may be written to an argv-prompt child's stdin: ${done.logs}`,
+        );
+        assert.match(done.logs, /Agent session started on model-s/, 'init must be rendered, not dumped');
+        assert.match(done.logs, /step 1 agent_response — DONE/);
+        assert.ok(!done.logs.includes('"event":'), `raw NDJSON must not survive into the log: ${done.logs}`);
+
+        assert.ok(done.logs.includes('FAKE-STREAM banner line'), 'a non-JSON line must pass through verbatim');
+        assert.ok(
+            done.logs.includes('FAKE-STREAM trailing-partial'),
+            'a line the child never terminated must be flushed before the run is finalized',
+        );
+
+        // The spawn banner logs the template, not the substituted argv: the
+        // directive embeds the story and the project's shape, and this column is
+        // rendered verbatim in the drawer.
+        assert.match(done.logs, /Spawning .* \{prompt\}/, 'the banner must keep the placeholder');
+        assert.ok(!done.logs.includes('You are running headless'), 'the assembled prompt must never land in the log');
+    });
+
+    test('a directive too long for a command line fails before the spawn, naming the size', async () => {
+        // buildWorkflowPrompt interpolates user_story_text and acceptance_criteria
+        // verbatim, and both are unbounded columns a human types into. Over
+        // Windows' 32,767-character command line the spawn fails with an error
+        // that names neither the prompt nor its length, so the check happens
+        // here where the log can say what actually went wrong.
+        const epic = db.prepare('SELECT id, project_id FROM epics LIMIT 1').get();
+        const oversizedId = 'story_oversized';
+        db.prepare(`
+            INSERT INTO stories (id, project_id, epic_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona)
+            VALUES (?, ?, ?, 'STORY-BIG', 'Oversized directive', ?, 'n/a', 'BACKLOG', 'amelia')
+        `).run(oversizedId, epic.project_id, epic.id, 'x'.repeat(40000));
+
+        const run = await runner.triggerWorkflowRun({
+            projectId, storyId: oversizedId, workflowName: 'bmad-dev-story',
+            runnerAgent: 'test-stream', runnerModel: 'model-s',
+        });
+        assert.equal(run.status, 'FAILED', run.logs);
+        assert.match(run.logs, /is \d+ bytes, over the \d+-byte limit/, 'the log must name the actual size and the ceiling');
+        assert.ok(!runner.activeRunIds().includes(run.id), 'nothing may be spawned once the argv is known to be too long');
+
+        // The limit belongs to argv, not to the directive: an agent that reads
+        // stdin is offered the same prompt and never consulted about its length.
+        const viaStdin = runner.resolveRunnerCommand('claude-code', 'claude-opus-5', {
+            commandOverride: process.execPath,
+        });
+        assert.equal(viaStdin.promptVia, 'stdin', 'a pipe has no command-line ceiling to breach');
+    });
+
+    test('--output-format=stream-json is honoured, and stderr is still passed through raw', async () => {
+        // Two readings of one resolved argv, so one run proves both.
+        //
+        // The joined spelling: a bare `includes('stream-json')` matched only the
+        // separated form, so an operator who wrote `--output-format=stream-json`
+        // — the same request, and the shorter thing to type into an env var —
+        // got raw NDJSON in the drawer with nothing to explain why.
+        //
+        // stderr: it is where a crash banner or a usage message lands, which is
+        // the whole reason to capture it, and it is not NDJSON even when stdout
+        // is. Running the formatter over it would render a stray event and
+        // swallow whatever failed to parse.
+        const run = await runner.triggerWorkflowRun({
+            projectId, storyId, workflowName: 'bmad-dev-story', runnerAgent: 'test-stderrstream', runnerModel: 'model-e',
+        });
+        const done = await waitForTerminal(run.id);
+        assert.equal(done.status, 'COMPLETED', done.logs);
+
+        assert.match(done.logs, /Agent session started on model-e/, 'the joined flag selects the formatter too');
+
+        assert.ok(
+            done.logs.includes('"status":"STDERR-MUST-NOT-RENDER"'),
+            `the stderr line must survive byte-for-byte: ${done.logs}`,
+        );
+        assert.ok(
+            !done.logs.includes('Agent finished: STDERR-MUST-NOT-RENDER'),
+            'rendering it would mean stderr had been fed through the stdout formatter',
+        );
+    });
+
+    test('an override that drops --output-format leaves stdout untouched', async () => {
+        // Whether stdout is parsed is derived from the resolved argv, so removing
+        // the flag has to fall back to pass-through rather than run a formatter
+        // over output that was never NDJSON.
+        const run = await runner.triggerWorkflowRun({
+            projectId, storyId, workflowName: 'bmad-dev-story', runnerAgent: 'test-rawstream', runnerModel: 'model-r',
+        });
+        const done = await waitForTerminal(run.id);
+        assert.equal(done.status, 'COMPLETED', done.logs);
+        assert.ok(done.logs.includes('"event":"init"'), `unparsed NDJSON is the expected fallback: ${done.logs}`);
+        assert.ok(!done.logs.includes('Agent session started'), 'nothing may be rendered when the flag is absent');
+        assert.ok(done.logs.includes('FAKE-STREAM trailing-partial'), 'pass-through still keeps a trailing partial line');
     });
 
     test('a clean exit records COMPLETED with every stdout line retained in order', async () => {
@@ -576,7 +921,7 @@ describe('AC #2: GET /api/workflow-runs/:id/stream pushes logs live', () => {
             // so this case carries a catalogued id. The direct triggerWorkflowRun
             // cases above keep using arbitrary strings on purpose — the runner
             // itself must stay agnostic about which models exist.
-            body: JSON.stringify({ workflow_name: 'bmad-dev-story', runner_agent: agent, runner_model: 'gemini-3.6-flash' }),
+            body: JSON.stringify({ workflow_name: 'bmad-dev-story', runner_agent: agent, runner_model: 'gemini-3.6-flash-high' }),
         });
         assert.equal(res.status, 201);
         const json = await res.json();

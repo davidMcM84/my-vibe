@@ -3,6 +3,7 @@
 const path = require('path');
 const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
+const { DEFAULT_AGENT, defaultModelFor } = require('../server/model-catalog');
 
 let dbInstance = null;
 function getDb() {
@@ -194,10 +195,14 @@ switch (command) {
             VALUES (?, ?, ?, 'Project Initialization & Foundation', 'Set up project database context and core architecture', 1, 'IN_PROGRESS')
         `).run(epicId, projId, epicKey);
 
+        // The runner selection comes from the catalogue, not from the stories
+        // column DEFAULT: `myvibe init` also runs against a .vibe/project.db that
+        // already exists, where that default is frozen at whatever the catalogue
+        // held when the file was first created.
         db.prepare(`
-            INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona)
-            VALUES (?, ?, ?, ?, ?, 'Initial Setup & Architecture Validation', 'As a developer, I want project structure seeded in SQLite', 'Tables seeded', 'IN_PROGRESS', 'john')
-        `).run(storyId, projId, epicId, sprintId, storyKey);
+            INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model)
+            VALUES (?, ?, ?, ?, ?, 'Initial Setup & Architecture Validation', 'As a developer, I want project structure seeded in SQLite', 'Tables seeded', 'IN_PROGRESS', 'john', ?, ?)
+        `).run(storyId, projId, epicId, sprintId, storyKey, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT));
 
         const safeName = name.replace(/'/g, "''");
         db.prepare(`
