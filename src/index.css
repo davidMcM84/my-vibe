@@ -1,27 +1,117 @@
 @import "tailwindcss";
 
+/* ---------------------------------------------------------------------------
+   Design tokens (UX-DR-1).
+   Tailwind v4 has no config file in this project, so this `@theme` block is the
+   single source of truth for the obsidian palette and the three Google
+   typefaces. Overriding `--font-sans` / `--font-mono` here is what makes the
+   `font-sans` / `font-mono` utilities finally resolve to the loaded webfonts.
+   --------------------------------------------------------------------------- */
+@theme {
+  --color-obsidian: #090d16;
+  --color-glass: rgba(15, 23, 42, 0.75);
+  --color-glass-border: rgba(255, 255, 255, 0.08);
+  --color-primary: #6366f1;
+  --color-accent: #a855f7;
+  --color-highlight: #06b6d4;
+  --color-ink: #f1f5f9;
+
+  --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Outfit', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 @layer base {
+  /* Firefox / non-WebKit scrollbar fallback. Deliberately scoped to `html`
+     rather than `*`, and layered rather than unlayered: an unlayered
+     `* { scrollbar-width: thin }` outranks the `.scrollbar-none` utility that
+     the compact tab strip relies on, and silently disables the
+     `::-webkit-scrollbar` rules below. */
+  html {
+    scrollbar-width: thin;
+    scrollbar-color: #1e293b var(--color-obsidian);
+  }
+
   body {
-    font-family: 'Plus Jakarta Sans', sans-serif;
-    background-color: #090d16;
-    color: #f1f5f9;
+    font-family: var(--font-sans);
+    background-color: var(--color-obsidian);
+    color: var(--color-ink);
   }
 
   h1, h2, h3, h4, h5, h6 {
-    font-family: 'Outfit', sans-serif;
+    font-family: var(--font-display);
   }
 
   code, pre {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: var(--font-mono);
+  }
+
+  /* Global keyboard focus indicator (NFR-5).
+     MUST stay inside `@layer base`: unlayered it would outrank every Tailwind
+     utility, defeating the `focus-visible:outline-none` opt-out that lets
+     components draw a rounded `ring-*` instead, and flattening `rounded-*`. */
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  /* Windows High Contrast / forced-colors mode strips box-shadow, which is how
+     Tailwind draws every `ring-*` utility, and forces author colours to the
+     system palette. Restate the indicator in the system `Highlight` colour so
+     the focus ring is drawn from the user's own high-contrast palette rather
+     than a token the mode is about to override.
+     `!important` is load-bearing: elements that draw their own ring opt out via
+     the `focus-visible:outline-none` utility, and the utilities layer outranks
+     this one. Without it those controls would be left with no indicator at all
+     in the exact mode that needs one most. */
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid Highlight !important;
+      outline-offset: 2px;
+    }
+  }
+
+  /* WebKit/Blink scrollbar skin. */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--color-obsidian);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #1e293b;
+    border-radius: 3px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #334155;
+  }
+}
+
+/* Declared with `@utility` so Tailwind emits it into the utilities layer.
+   Applied to the compact (<1280px) tab strip's scrolling <div>, where it hides
+   that element's own scrollbar so the horizontal scroller does not eat into the
+   header height. It never competes with the `html` rule above: that rule skins
+   the page scrollbar, `scrollbar-width` is not inherited, and the two selectors
+   match different elements. */
+@utility scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+
+  &::-webkit-scrollbar {
+    display: none;
   }
 }
 
 /* Custom Glassmorphism & Micro-animations */
 .glass-panel {
-  background: rgba(15, 23, 42, 0.75);
+  background: var(--color-glass);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--color-glass-border);
   box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
 }
 
@@ -30,39 +120,41 @@
 }
 
 .glass-panel-hover:hover {
-  border-color: rgba(99, 102, 241, 0.3);
+  border-color: color-mix(in srgb, var(--color-primary) 30%, transparent);
   transform: translateY(-2px);
-  box-shadow: 0 12px 40px -10px rgba(99, 102, 241, 0.2);
+  box-shadow: 0 12px 40px -10px color-mix(in srgb, var(--color-primary) 20%, transparent);
 }
 
-/* Glowing Elements */
+/* Glowing Elements. Each glow derives its colour from the @theme token via
+   color-mix() rather than restating the hex, so the tokens really are the
+   single source of truth. Alphas are unchanged (50%). */
 .glow-purple {
-  box-shadow: 0 0 20px -5px rgba(168, 85, 247, 0.5);
+  box-shadow: 0 0 20px -5px color-mix(in srgb, var(--color-accent) 50%, transparent);
 }
 
 .glow-indigo {
-  box-shadow: 0 0 20px -5px rgba(99, 102, 241, 0.5);
+  box-shadow: 0 0 20px -5px color-mix(in srgb, var(--color-primary) 50%, transparent);
 }
 
 .glow-cyan {
-  box-shadow: 0 0 20px -5px rgba(6, 182, 212, 0.5);
+  box-shadow: 0 0 20px -5px color-mix(in srgb, var(--color-highlight) 50%, transparent);
 }
 
-/* Custom Scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
+/* Reduced-motion opt-out. Intentionally UNLAYERED so it beats the
+   `animate-spin` utility on the loading spinner and the `transition-all`
+   utility on the navigation tabs. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
 
-::-webkit-scrollbar-track {
-  background: #090d16;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #1e293b;
-  border-radius: 3px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  .glass-panel-hover:hover {
+    transform: none;
+  }
 }

@@ -17,7 +17,7 @@ development_status:
   2-4-architecture-invariants-and-interactive-sql-query-apis: done
   2-5-mandatory-persona-audit-trail-logging-service: done
   epic-3: in-progress
-  3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header: backlog
+  3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header: done
   3-2-project-and-sprint-metrics-overview-surface: backlog
   3-3-epics-stories-and-invariants-management-surfaces: ready-for-dev
   3-4-bmad-workflows-runner-and-master-prompt-inspector-surfaces: ready-for-dev

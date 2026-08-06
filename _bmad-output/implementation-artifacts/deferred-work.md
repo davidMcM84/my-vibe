@@ -47,3 +47,41 @@
 - Inconsistent SQL string escaping in pseudo-SQL audit log summary strings (`server/index.js:374`) — deferred, pre-existing audit log formatting pattern.
 - Pre-existing SQL index optimization on LOWER(persona_name) in GET /api/persona-logs (`server/index.js:882`) — deferred, pre-existing index design.
 
+
+## Deferred from: code review of spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md (2026-08-05)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
+  summary: Seventeen `focus:outline-none` utilities across nine non-shell surface components nullify the new global `:focus-visible` ring, so NFR-5's visible focus indicator is header-only.
+  evidence: The base-layer rule is outranked by the utilities layer. EpicsTab (7x), InvariantsTab (4x), NewProjectModal (2x), KanbanTab, PersonaLogsTab, WorkflowsTab, SqlConsoleTab strip the outline; most substitute only a border-colour shift and SqlConsoleTab's SQL textarea substitutes nothing. Story 3.1's `Never` clause excluded these components from scope.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
+  summary: The obsidian token migration is shell-deep -- roughly 46 sub-AAA text tokens and 25 `bg-slate-950` panels remain across the nine untouched surface components, leaving a two-tone background.
+  evidence: `text-slate-500` measures 4.08:1 on `#090d16` (fails WCAG AA). Panels still paint `#020617`, which is darker than the new `#090d16` page background; before this story everything was uniformly `#020617`. Stories 3.2-3.6 own those surfaces.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
+  summary: `text-white` on the indigo-to-purple "New Story" CTA gradient measures 5.4-6.3:1, below the AAA floor, and reaching 7:1 requires changing the brand gradient.
+  evidence: White on `#4f46e5` is 6.29:1 and on `#9333ea` is 5.38:1. The contrast suite scores every token against `#090d16` only, so on-gradient text is never measured. Darkening the gradient would contradict the UX-DR-1 palette, making this a design decision rather than a code fix.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
+  summary: `handleProjectCreated` sets the new project id and then calls `refreshData`, whose stale closure re-selects `projects[0]`, clobbering the selection.
+  evidence: `refreshData` is defined with an empty dependency array and closes over `currentProjectId`, so its `!currentProjectId` guard still sees the pre-update value. Pre-existing data-flow from Story 2.x; this story did not alter the fetch layer.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
+  summary: No error state exists when any of the six startup fetches fails -- the dashboard renders fully empty with nothing announced.
+  evidence: `refreshData`'s `.catch` only calls `console.error` and `setLoading(false)`, so a backend outage is indistinguishable from an empty project. Pre-existing behaviour predating this story.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
+  summary: The project `<select>` desyncs when `currentProjectId` names a project absent from `projects` (deleted or filtered).
+  evidence: `value={currentProjectId || projects[0]?.id}` renders the first option while state still holds the missing id, and React warns about an unmatched controlled value. Pre-existing selector logic.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
+  summary: The `role="status"` loading region announces neither start nor completion, because live regions announce changes and this one mounts with its text then unmounts.
+  evidence: Screen readers generally do not announce a live region that is present with content on first paint, and the region is removed rather than updated when loading ends. A persistent `sr-only` status region whose text changes would fix it; still strictly better than the no-region baseline.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
+  summary: `App` gained an `initialLoading` prop that exists only so the accessibility suite can reach the loaded shell.
+  evidence: Server rendering never runs effects, so without the seam the landmarks, skip link and tabpanel are untestable with zero dependencies. It defaults to `true` and `main.jsx` passes nothing, so browser behaviour is unchanged -- but it is test-shaped API on a production component. Extracting a named shell export would remove it.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
+  summary: The installed dependency tree does not satisfy `package.json`, and the new test suite's runtime path depends on the installed version.
+  evidence: `npm ls` reports `vite@8.2.0 invalid: "^6.1.0"` and `@vitejs/plugin-react@6.0.5 invalid: "^4.3.4"`. `test/dashboard-shell.test.js` renders components through `vite.runnerImport`, which is newer and less stable on Vite 6, so a clean `npm ci` could behave differently from this working tree.
