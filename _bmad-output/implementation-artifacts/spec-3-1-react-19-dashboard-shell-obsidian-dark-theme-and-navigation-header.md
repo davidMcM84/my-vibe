@@ -2,8 +2,9 @@
 title: 'Story 3.1 — React 19 Dashboard Shell, Obsidian Dark Theme & Navigation Header'
 type: 'feature'
 created: '2026-08-05'
-status: 'in-review'
+status: 'done'
 baseline_revision: '744b1d5'
+final_revision: 'e75b932'
 review_loop_iteration: 1
 followup_review_recommended: true
 context:
