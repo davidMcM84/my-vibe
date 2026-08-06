@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Local runtime database (SQLite)
+.vibe/
+*.db
+*.db-shm
+*.db-wal
+
+# BMad local state
+.bmad-loop/runs/
+.bmad-loop/cache/
+.bmad-loop/policy.toml
+_bmad/render/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+*.log

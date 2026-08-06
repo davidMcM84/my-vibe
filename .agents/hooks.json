@@ -1,0 +1,11 @@
+{
+  "bmad-loop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "uv run --no-project python D:\\Code\\Projects\\my-vibe\\.bmad-loop\\bmad_loop_hook.py Stop",
+        "timeout": 60
+      }
+    ]
+  }
+}

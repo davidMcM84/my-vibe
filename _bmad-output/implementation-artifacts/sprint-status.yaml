@@ -1,0 +1,28 @@
+# Sprint Status Tracking
+# Generated and updated by BMAD workflow engines
+
+generated_at: '2026-08-04T01:17:00Z'
+last_updated: '2026-08-05'
+
+development_status:
+  epic-1: in-progress
+  1-1-cli-initializer-sqlite-database-scaffolder: done
+  1-2-master-prompt-bridge-generator: done
+  1-3-dynamic-schema-mutation-and-prompt-regeneration-engine: done
+  1-4-local-sqlite-mcp-tool-server: done
+  epic-2: in-progress
+  2-1-express-rest-server-setup-and-port-cleanup-utility: done
+  2-2-projects-sprints-and-epics-entity-rest-apis: done
+  2-3-story-and-task-mutation-rest-apis: done
+  2-4-architecture-invariants-and-interactive-sql-query-apis: done
+  2-5-mandatory-persona-audit-trail-logging-service: done
+  epic-3: in-progress
+  3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header: backlog
+  3-2-project-and-sprint-metrics-overview-surface: backlog
+  3-3-epics-stories-and-invariants-management-surfaces: ready-for-dev
+  3-4-bmad-workflows-runner-and-master-prompt-inspector-surfaces: ready-for-dev
+  3-5-real-time-persona-log-inspector-and-interactive-sql-console-surfaces: ready-for-dev
+  3-6-project-scaffolding-modal-surface: ready-for-dev
+  epic-4: backlog
+  4-1-4-column-drag-and-drop-kanban-board-ui: backlog
+  4-2-real-time-status-mutation-and-velocity-sync: backlog

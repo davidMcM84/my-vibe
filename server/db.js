@@ -1,0 +1,288 @@
+const Database = require('better-sqlite3');
+const path = require('path');
+const fs = require('fs');
+const { generateMasterPrompt } = require('./prompt-generator');
+
+// Resolve .vibe relative to the invoking directory (AD-1): `npx myvibe init`
+// must scaffold the database inside the user's project, not the package install dir.
+const vibeDir = path.join(process.cwd(), '.vibe');
+if (!fs.existsSync(vibeDir)) {
+    fs.mkdirSync(vibeDir, { recursive: true });
+}
+
+const dbPath = path.join(vibeDir, 'project.db');
+const db = new Database(dbPath, { timeout: 5000 });
+
+// Enable foreign keys & WAL mode for high performance
+db.pragma('foreign_keys = ON');
+db.pragma('journal_mode = WAL');
+
+// Initialize DDL Schema
+function initDb() {
+    db.exec(`
+        CREATE TABLE IF NOT EXISTS projects (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            vision TEXT,
+            status TEXT DEFAULT 'ACTIVE',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS sprints (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            goal TEXT,
+            start_date DATE,
+            end_date DATE,
+            status TEXT DEFAULT 'PLANNED',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS epics (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            epic_key TEXT UNIQUE NOT NULL,
+            title TEXT NOT NULL,
+            summary TEXT,
+            priority INTEGER DEFAULT 2,
+            status TEXT DEFAULT 'BACKLOG',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS stories (
+            id TEXT PRIMARY KEY,
+            project_id TEXT,
+            epic_id TEXT NOT NULL,
+            sprint_id TEXT,
+            story_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            user_story_text TEXT NOT NULL,
+            acceptance_criteria TEXT NOT NULL,
+            status TEXT DEFAULT 'BACKLOG',
+            assigned_persona TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY (epic_id) REFERENCES epics(id) ON DELETE CASCADE,
+            FOREIGN KEY (sprint_id) REFERENCES sprints(id) ON DELETE SET NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS tasks (
+            id TEXT PRIMARY KEY,
+            story_id TEXT NOT NULL,
+            task_order INTEGER DEFAULT 1,
+            description TEXT NOT NULL,
+            status TEXT DEFAULT 'PENDING',
+            dev_notes TEXT,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (story_id) REFERENCES stories(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS architecture_invariants (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            category TEXT NOT NULL,
+            rule_title TEXT NOT NULL,
+            rule_description TEXT NOT NULL,
+            rationale TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS persona_logs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            persona_name TEXT NOT NULL,
+            action_type TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            sql_statements_executed TEXT,
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        -- Multi-Tenant BMAD Markdown Tables
+        CREATE TABLE IF NOT EXISTS skill_definitions (
+            id TEXT PRIMARY KEY,
+            project_id TEXT, -- NULL for global skills, project_id for custom overrides
+            skill_name TEXT NOT NULL,
+            persona_name TEXT,
+            role TEXT,
+            identity TEXT,
+            communication_style TEXT,
+            principles TEXT,
+            system_prompt TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS prd_documents (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            doc_type TEXT NOT NULL,
+            doc_title TEXT NOT NULL,
+            section_name TEXT NOT NULL,
+            content_markdown TEXT NOT NULL,
+            version INTEGER DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS system_context (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            context_key TEXT NOT NULL,
+            title TEXT,
+            content_markdown TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS headers (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            header_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            subtitle TEXT,
+            logo_url TEXT,
+            navigation_links TEXT,
+            status TEXT DEFAULT 'ACTIVE',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+    `);
+
+    // Dynamic Schema Migrations for Existing Databases
+    const storiesColumns = db.prepare("PRAGMA table_info(stories)").all();
+    const hasProjectId = storiesColumns.some(c => c.name === 'project_id');
+    if (!hasProjectId) {
+        db.exec("ALTER TABLE stories ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE CASCADE");
+        db.exec("UPDATE stories SET project_id = (SELECT project_id FROM epics WHERE epics.id = stories.epic_id)");
+    }
+
+    // Compound Multi-Tenant Indexes for Fast, Isolated Querying
+    db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_epics_project ON epics(project_id, epic_key);
+        CREATE INDEX IF NOT EXISTS idx_stories_project ON stories(project_id, story_key);
+        CREATE INDEX IF NOT EXISTS idx_invariants_project ON architecture_invariants(project_id, category);
+        CREATE INDEX IF NOT EXISTS idx_persona_logs_project ON persona_logs(project_id, timestamp);
+        CREATE INDEX IF NOT EXISTS idx_prd_docs_project ON prd_documents(project_id, doc_type);
+        CREATE INDEX IF NOT EXISTS idx_skill_defs ON skill_definitions(skill_name, project_id);
+        CREATE INDEX IF NOT EXISTS idx_headers_project ON headers(project_id, header_key);
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_sys_context ON system_context(project_id, context_key);
+    `);
+
+    // Seed default project if empty
+    const projectCount = db.prepare('SELECT COUNT(*) as count FROM projects').get().count;
+    if (projectCount === 0) {
+        seedSampleData();
+    }
+
+    // AD-3: regenerate the master prompt bridge whenever the schema is
+    // (re)initialized or migrated, so MYVIBE.md always mirrors the live DDL
+    regeneratePromptBridge(db);
+}
+
+// AD-3 (Master Prompt Bridge): MYVIBE.md is generated dynamically from the
+// live SQLite schema by server/prompt-generator.js. This wrapper exists for
+// explicit trigger calls (REST DDL hooks, CLI) and for back-compat with the
+// Story 1.2 generateMyVibeMd export.
+function regeneratePromptBridge(targetDb = db, outputPath = undefined) {
+    try {
+        return generateMasterPrompt(targetDb, outputPath);
+    } catch (err) {
+        console.error("⚠️ Warning: Failed to write MYVIBE.md master prompt bridge:", err.message);
+        return null;
+    }
+}
+
+function seedSampleData() {
+    const projId = 'proj_myvibe';
+    const sprintId = 'sprint_01';
+    const epic1Id = 'epic_01';
+    const epic2Id = 'epic_02';
+
+    db.prepare(`
+        INSERT INTO projects (id, name, vision, status)
+        VALUES (?, ?, ?, 'ACTIVE')
+    `).run(projId, 'MyVibe Framework', 'Local SQL-Backed BMAD Vibe-Coding Framework & Visual Dashboard');
+
+    db.prepare(`
+        INSERT INTO sprints (id, project_id, name, goal, start_date, end_date, status)
+        VALUES (?, ?, ?, ?, DATE('now'), DATE('now', '+14 days'), 'ACTIVE')
+    `).run(sprintId, projId, 'Sprint 1: Core Dashboard & Engine', 'Bootstrap local SQLite database engine, MYVIBE.md prompt bridge, and web dashboard UI');
+
+    db.prepare(`
+        INSERT INTO epics (id, project_id, epic_key, title, summary, priority, status)
+        VALUES 
+        (?, ?, 'EPIC-1', 'Database Engine & Schema Bridge', 'Implement SQLite schema, migrations, and MYVIBE.md master prompt generator', 1, 'IN_PROGRESS'),
+        (?, ?, 'EPIC-2', 'Interactive Visual Dashboard', 'Build React + Tailwind Kanban board, sprint dashboard, and persona audit log viewer', 1, 'IN_PROGRESS')
+    `).run(epic1Id, projId, epic2Id, projId);
+
+    // Seed Stories
+    const story1Id = 'story_101';
+    const story2Id = 'story_102';
+    const story3Id = 'story_103';
+
+    db.prepare(`
+        INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona)
+        VALUES 
+        (?, ?, ?, ?, 'STORY-101', 'SQLite DDL Schema & Seeder', 'As a developer I want a local SQLite database with relational tables so that BMAD context is stored deterministically', 'Given server startup, creates project.db with all 7 tables and seed data', 'DONE', 'winston'),
+        (?, ?, ?, ?, 'STORY-102', 'Express REST API Server', 'As a frontend UI I want REST endpoints for epics, stories, and tasks so that the dashboard syncs state in real time', 'GET/POST/PUT endpoints for all BMAD resources working', 'IN_PROGRESS', 'amelia'),
+        (?, ?, ?, ?, 'STORY-103', 'Kanban Board & Persona Log Viewer', 'As a vibe coder I want an interactive visual board to track story statuses and inspect AI persona SQL logs', 'Drag and drop or quick status toggle for stories, real time audit logs', 'IN_PROGRESS', 'mary')
+    `).run(
+        story1Id, projId, epic1Id, sprintId,
+        story2Id, projId, epic1Id, sprintId,
+        story3Id, projId, epic2Id, sprintId
+    );
+
+    // Seed Tasks
+    db.prepare(`
+        INSERT INTO tasks (id, story_id, task_order, description, status, dev_notes)
+        VALUES 
+        ('task_1', 'story_101', 1, 'Define DDL CREATE TABLE statements for SQLite', 'COMPLETED', 'Created 7 tables with foreign key cascades'),
+        ('task_2', 'story_101', 2, 'Write database connection module in server/db.js', 'COMPLETED', 'Configured better-sqlite3 with WAL mode'),
+        ('task_3', 'story_102', 1, 'Create Express endpoints for /api/projects, /api/stories', 'COMPLETED', 'Endpoints verified'),
+        ('task_4', 'story_102', 2, 'Implement /api/sql direct execution route', 'IN_PROGRESS', 'Executing parameterized queries safely')
+    `).run();
+
+    // Seed Invariants
+    db.prepare(`
+        INSERT INTO architecture_invariants (id, project_id, category, rule_title, rule_description, rationale)
+        VALUES 
+        ('inv_1', 'proj_myvibe', 'DATA_MODEL', 'Single Local SQLite DB', 'All project state must be read and mutated via .vibe/project.db', 'Eliminates markdown context drift and token overhead'),
+        ('inv_2', 'proj_myvibe', 'AI_PROTOCOL', 'Mandatory SQL State Mutations', 'AI agents MUST run SQL UPDATE statements whenever story or task state changes', 'Keeps the visual dashboard in sync with AI coding progress')
+    `).run();
+
+    // Seed Persona Logs
+    db.prepare(`
+        INSERT INTO persona_logs (id, project_id, persona_name, action_type, summary, sql_statements_executed)
+        VALUES 
+        ('log_1', 'proj_myvibe', 'mary', 'REQUIREMENTS', 'Elicited core requirements for MyVibe and authored Product Brief', 'INSERT INTO projects...'),
+        ('log_2', 'proj_myvibe', 'winston', 'ARCH_DESIGN', 'Designed 7-table SQLite schema and invariant rules', 'INSERT INTO architecture_invariants...'),
+        ('log_3', 'proj_myvibe', 'amelia', 'CODE_IMPL', 'Initialized Node.js server and better-sqlite3 driver', 'UPDATE stories SET status = ''IN_PROGRESS''...')
+    `).run();
+
+    // Seed Headers
+    db.prepare(`
+        INSERT INTO headers (id, project_id, header_key, title, subtitle, logo_url, navigation_links)
+        VALUES 
+        ('header_1', 'proj_myvibe', 'main_header', 'MyVibe Framework', 'Local SQL-Backed BMAD Vibe-Coding Framework & Visual Dashboard', '/logo.svg', '["overview","kanban","epics","workflows","invariants","logs","prompt","sql"]')
+    `).run();
+}
+
+initDb();
+
+module.exports = db;
+// Explicit regeneration trigger for REST DDL hooks and the CLI (Story 1.3, AD-3)
+module.exports.regeneratePromptBridge = regeneratePromptBridge;
+// Back-compat alias for standalone/programmatic re-generation (Story 1.2, AD-3)
+module.exports.generateMyVibeMd = regeneratePromptBridge;

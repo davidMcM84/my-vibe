@@ -1,0 +1,44 @@
+{
+  "name": "my-vibe",
+  "version": "1.0.0",
+  "description": "MyVibe - Local SQL-Backed BMAD Vibe-Coding Framework & Visual Dashboard",
+  "main": "server/index.js",
+  "bin": {
+    "myvibe": "./bin/myvibe.js",
+    "sqlite-mcp": "./server/mcp.js"
+  },
+  "scripts": {
+    "predev": "node scripts/clean-ports.js",
+    "dev": "concurrently \"npm run server\" \"npm run client\"",
+    "server": "nodemon server/index.js",
+    "client": "vite",
+    "clean-ports": "node scripts/clean-ports.js",
+    "vibe": "node bin/myvibe.js",
+    "mcp": "node server/mcp.js",
+    "test": "node --test test/*.test.js",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "keywords": [],
+  "author": "Mr. McMonigle",
+  "license": "ISC",
+  "dependencies": {
+    "better-sqlite3": "^11.8.1",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "recharts": "^2.15.1",
+    "uuid": "^11.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.7",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "nodemon": "^3.1.9",
+    "tailwindcss": "^4.0.7",
+    "vite": "^6.1.0"
+  }
+}
