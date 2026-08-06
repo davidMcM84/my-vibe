@@ -820,11 +820,20 @@ describe('startup repairs stored values the catalogue no longer knows', () => {
 
         // The repair rewrites configuration the user chose, so it must not do so
         // silently: every other mutation in this codebase leaves an audit entry,
-        // and this one runs before seeding, so stdout is the trace.
-        assert.match(boot1.stdout, /stories\./, 'the log must name the table and row it rewrote');
-        assert.match(boot1.stdout, /claude-3-5-sonnet/, 'the log must show the value that was replaced');
-        assert.match(boot1.stdout, /gemini-3\.6-flash-high/, 'the log must show what replaced it');
-        assert.ok(boot1.stdout.includes(stories[0]), 'the log must identify the repaired row');
+        // and this one runs before seeding, so the console is the trace.
+        //
+        // stderr, not stdout: server/mcp.js requires server/db.js — running this
+        // repair — before its JSON-RPC transport exists, and it speaks JSON over
+        // stdout, so a plain-text repair line there breaks the handshake that
+        // test/mcp-server.test.js pins as "stdout must stay pure JSON-RPC".
+        assert.match(boot1.stderr, /stories\./, 'the log must name the table and row it rewrote');
+        assert.match(boot1.stderr, /claude-3-5-sonnet/, 'the log must show the value that was replaced');
+        assert.match(boot1.stderr, /gemini-3\.6-flash-high/, 'the log must show what replaced it');
+        assert.ok(boot1.stderr.includes(stories[0]), 'the log must identify the repaired row');
+        assert.ok(
+            !/Repaired runner selection/.test(boot1.stdout),
+            'a repair announcement on stdout would corrupt the MCP JSON-RPC stream'
+        );
 
         // Boot 2 — idempotent: nothing at all changes, updated_at included.
         const boot2 = scaffold(dir);
@@ -873,7 +882,8 @@ describe('startup repairs stored values the catalogue no longer knows', () => {
                 'gemini-3.6-flash-high',
                 `'${model}' must become antigravity's current default, not stay selectable`
             );
-            assert.ok(boot.stdout.includes(model), `the repair must name the value it replaced ('${model}')`);
+            // stderr, so the repair cannot corrupt server/mcp.js's JSON-RPC stdout.
+            assert.ok(boot.stderr.includes(model), `the repair must name the value it replaced ('${model}')`);
         }
 
         const cfg = first.configs.find((c) => c.stage === 'IN_PROGRESS');

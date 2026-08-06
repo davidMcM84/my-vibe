@@ -1,0 +1,13 @@
+{
+  "$comment": "Single source of truth for the story lifecycle vocabulary. Consumed unchanged by the CJS server (server/index.js, server/db.js, server/mcp.js) and by the Vite/ESM dashboard (src/story-statuses.js) — JSON is the one format both halves read natively, so no status id, label or lane ordering is ever re-typed as a literal anywhere else. The board renders one column per entry IN THIS ORDER, so reordering the array reorders the Kanban lanes. Adding, removing or renaming an entry changes what PUT /api/stories/:id accepts and what the boot repair considers canonical, so it is a product decision, not a refactor. `aliases` absorbs historical spellings without a schema change: a key here is a value that was once written to stories.status and must now resolve to the id it maps to. It applies to stories.status ONLY — workflow_runs.status has its own COMPLETED, which is a run state, not a story state.",
+  "statuses": [
+    { "id": "BACKLOG", "label": "Backlog", "defaultWorkflow": "bmad-create-story" },
+    { "id": "READY_FOR_DEV", "label": "Ready for Dev", "defaultWorkflow": "bmad-dev-story" },
+    { "id": "IN_PROGRESS", "label": "In Progress", "defaultWorkflow": "bmad-dev-story" },
+    { "id": "IN_REVIEW", "label": "In Review", "defaultWorkflow": "bmad-code-review" },
+    { "id": "DONE", "label": "Completed", "defaultWorkflow": null }
+  ],
+  "aliases": {
+    "COMPLETED": "DONE"
+  }
+}

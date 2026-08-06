@@ -8,6 +8,7 @@
 const readline = require('node:readline');
 const { v4: uuidv4 } = require('uuid');
 const db = require('./db');
+const { STATUS_IDS, normalizeStatus } = require('./story-statuses');
 
 const SERVER_INFO = { name: 'sqlite-mcp', version: '1.0.0' };
 const PROTOCOL_VERSION = '2024-11-05';
@@ -40,7 +41,7 @@ const TOOLS = [
         inputSchema: {
             type: 'object',
             properties: {
-                status: { type: 'string', description: 'Filter by story status (e.g. BACKLOG, IN_PROGRESS, DONE)' },
+                status: { type: 'string', description: `Filter by story status (${STATUS_IDS.join(', ')}); hyphen, space and lowercase spellings are accepted` },
                 epic_id: { type: 'string', description: 'Filter by parent epic id' },
                 project_id: { type: 'string', description: 'Filter by project id' },
                 story_key: { type: 'string', description: 'Filter by exact story key (e.g. STORY-101)' },
@@ -124,6 +125,17 @@ function handleReadStories(args) {
         if (value === undefined || value === null || value === '') continue;
         if (typeof value !== 'string') {
             throw new Error(`Invalid arguments: '${key}' must be a string`);
+        }
+        // `status` is bound into an exact-match comparison, and the stored value
+        // is always the catalogued spelling — so an agent asking for
+        // 'ready-for-dev' or 'in progress' would get zero rows and conclude the
+        // lane was empty. Fold the request onto the canonical id; a status
+        // outside the vocabulary is passed through untouched, so a filter on a
+        // value someone wrote by hand still finds its rows.
+        if (key === 'status') {
+            filters.push(`${key} = ?`);
+            params.push(normalizeStatus(value) || value);
+            continue;
         }
         filters.push(`${key} = ?`);
         params.push(value);

@@ -20,12 +20,30 @@ const DB_MODULE = path.join(__dirname, '..', 'server', 'db.js');
 const SERVER_MODULE = path.join(__dirname, '..', 'server', 'index.js');
 // Dedicated port band so this file can run alongside the other suites
 const PORT = 4100 + (process.pid % 90);
+// The lane-drop suite needs a server whose configs are still exactly as seeded,
+// and the block above rewrites several of them, so it gets a server of its own.
+// 4200 is the free band: 3500-4100 and 4300 (workflow-runner) and 4400
+// (runner-model-catalog) are taken, and `npm test` runs every file concurrently,
+// so a shared band would EADDRINUSE whenever two pids are congruent mod 90.
+const PORT_LANE_DROP = 4200 + (process.pid % 90);
 
 // The lifecycle stages the scaffolder must map to BMAD workflows (AC #1)
 const SEEDED_STAGES = {
     BACKLOG: 'bmad-create-story',
+    READY_FOR_DEV: 'bmad-dev-story',
     IN_PROGRESS: 'bmad-dev-story',
     IN_REVIEW: 'bmad-code-review',
+};
+
+// Whether each seeded stage fires its workflow unattended when a story lands in
+// it. READY_FOR_DEV is a staging lane — dropping a card there means "this is
+// specified and ready to pick up", not "start coding it now" — so it seeds off
+// while the three lanes that always auto-ran keep doing so.
+const SEEDED_AUTO_TRIGGER = {
+    BACKLOG: 1,
+    READY_FOR_DEV: 0,
+    IN_PROGRESS: 1,
+    IN_REVIEW: 1,
 };
 
 // --- helpers -----------------------------------------------------------------
@@ -127,7 +145,7 @@ describe('AC #1: workflow_configs and workflow_runs seeded in SQLite', () => {
         assert.ok(idx, 'idx_workflow_runs_story index must exist for per-story run lookups');
     });
 
-    test('a fresh database seeds one config per lifecycle stage, auto-trigger on', (t) => {
+    test('a fresh database seeds one config per lifecycle stage with its documented auto-trigger', (t) => {
         const dir = freshDir();
         let db;
         t.after(() => {
@@ -146,10 +164,78 @@ describe('AC #1: workflow_configs and workflow_runs seeded in SQLite', () => {
         );
         for (const row of rows) {
             assert.strictEqual(row.workflow_name, SEEDED_STAGES[row.stage], `${row.stage} must map to ${SEEDED_STAGES[row.stage]}`);
-            assert.strictEqual(row.auto_trigger, 1, `${row.stage} must be seeded with auto_trigger enabled`);
+            assert.strictEqual(
+                row.auto_trigger,
+                SEEDED_AUTO_TRIGGER[row.stage],
+                `${row.stage} must be seeded with auto_trigger = ${SEEDED_AUTO_TRIGGER[row.stage]}`
+            );
             assert.ok(row.runner_agent, `${row.stage} must be seeded with a runner agent`);
             assert.ok(row.runner_model, `${row.stage} must be seeded with a runner model`);
         }
+    });
+
+    // Dropping a card into the staging lane must not spawn an unattended agent
+    // run. The seeded 0 is the whole mechanism — server/index.js only looks up
+    // configs with `auto_trigger = 1` — so it is asserted on its own rather than
+    // left to the table-driven loop above, where a wrong map entry would read as
+    // a pass.
+    test('READY_FOR_DEV seeds with auto-trigger OFF', (t) => {
+        const dir = freshDir();
+        let db;
+        t.after(() => {
+            if (db) db.close();
+            fs.rmSync(dir, { recursive: true, force: true });
+        });
+
+        scaffold(dir);
+        db = openDb(dir);
+
+        const ready = configRows(db).find((r) => r.stage === 'READY_FOR_DEV');
+        assert.ok(ready, 'the staging lane must have a config row of its own');
+        assert.strictEqual(ready.workflow_name, 'bmad-dev-story', 'its Run button dispatches /bmad-dev-story');
+        assert.strictEqual(ready.auto_trigger, 0, 'a story parked in Ready for Dev must not auto-run a dev workflow');
+    });
+
+    // The top-up used to fire only on an empty table, so a database seeded by an
+    // older build could never gain a stage added later: the new lane rendered,
+    // its automation row simply did not exist. This is that upgrade path.
+    test('an existing database gains a stage it predates, without disturbing the others', (t) => {
+        const dir = freshDir();
+        let db;
+        t.after(() => {
+            if (db) db.close();
+            fs.rmSync(dir, { recursive: true, force: true });
+        });
+
+        scaffold(dir);
+        db = openDb(dir, {});
+
+        // Rewind to what an older build left behind: the three original stages,
+        // one of them carrying an edit the user made.
+        db.prepare("DELETE FROM workflow_configs WHERE stage = 'READY_FOR_DEV'").run();
+        db.prepare("UPDATE workflow_configs SET workflow_name = 'bmad-quick-dev', auto_trigger = 0 WHERE stage = 'IN_PROGRESS'").run();
+        const before = configRows(db);
+        assert.strictEqual(before.length, 3, 'the fixture must start from the three pre-existing stages');
+        db.close();
+
+        scaffold(dir);
+        db = openDb(dir);
+        const after = configRows(db);
+
+        assert.deepStrictEqual(
+            after.map((r) => r.stage),
+            Object.keys(SEEDED_STAGES).sort(),
+            'the missing stage must be topped up on the next boot'
+        );
+        const inProgress = after.find((r) => r.stage === 'IN_PROGRESS');
+        assert.strictEqual(inProgress.workflow_name, 'bmad-quick-dev', 'an already-configured stage must not be overwritten');
+        assert.strictEqual(inProgress.auto_trigger, 0, "the user's auto-trigger choice must survive the top-up");
+
+        // Fixed point: a third boot must add nothing and change nothing.
+        db.close();
+        scaffold(dir);
+        db = openDb(dir);
+        assert.deepStrictEqual(configRows(db), after, 'the top-up must be idempotent');
     });
 
     // db.js seeds workflow_configs from two places: seedSampleData() for a brand
@@ -333,6 +419,25 @@ describe('AC #2: GET/PUT /api/workflow-configs', () => {
         assert.strictEqual(after.data.filter(c => c.stage.toUpperCase() === 'BACKLOG').length, 1);
     });
 
+    // A stage is matched against `stories.status` by exact string equality when
+    // the auto-trigger fires, so a hyphenated spelling that survives into the
+    // table is a config that can never fire: it would sit next to the real row
+    // as a second, dead lane.
+    test('PUT collapses a hyphenated stage onto the canonical status id', async () => {
+        const { status, body } = await api('PUT', '/api/workflow-configs', {
+            stage: 'ready-for-dev',
+            workflow_name: 'bmad-dev-story',
+        });
+
+        assert.strictEqual(status, 200);
+        assert.strictEqual(body.data.stage, 'READY_FOR_DEV', 'a hyphenated stage must not create a parallel row');
+
+        const { body: after } = await api('GET', '/api/workflow-configs');
+        const lanes = after.data.filter(c => c.stage.replace(/-/g, '_').toUpperCase() === 'READY_FOR_DEV');
+        assert.strictEqual(lanes.length, 1, 'the hyphenated and canonical spellings must be one row, not two');
+        assert.strictEqual(lanes[0].stage, 'READY_FOR_DEV');
+    });
+
     test('PUT applies the documented runner defaults when they are omitted', async () => {
         const { status, body } = await api('PUT', '/api/workflow-configs', {
             stage: 'DEFAULTS_CHECK',
@@ -357,5 +462,82 @@ describe('AC #2: GET/PUT /api/workflow-configs', () => {
             assert.strictEqual(body.ok, false);
             assert.match(body.error, /stage and workflow_name are required/i);
         }
+    });
+});
+
+// --- Lane drop: moving a card must not launch an unattended run --------------
+//
+// The seeded `auto_trigger = 0` on READY_FOR_DEV is asserted above, but that is
+// a property of a row; what the board promises is a behaviour. This block drives
+// the real PUT and then counts workflow_runs, and it does so against a server
+// whose configs are untouched — the AC #2 block rewrites several stages, so
+// asserting seeded behaviour there would depend on test order.
+//
+// The runner is disabled, which stops a process from being spawned but still
+// records the run row, so "no row" is a genuine assertion that the trigger never
+// fired rather than an artefact of the escape hatch.
+describe('a story dropped into Ready for Dev does not auto-run a workflow', () => {
+    let dir, child, base, storyId;
+
+    async function api(method, route, body) {
+        const opts = { method };
+        if (body !== undefined) {
+            opts.headers = { 'Content-Type': 'application/json' };
+            opts.body = JSON.stringify(body);
+        }
+        const res = await fetch(`${base}${route}`, opts);
+        return { status: res.status, body: await res.json() };
+    }
+
+    const runCount = async () => (await api('GET', `/api/stories/${storyId}/workflow-runs`)).body.data.length;
+
+    before(async () => {
+        dir = freshDir();
+        const started = await startServer(dir, PORT_LANE_DROP);
+        child = started.proc;
+        base = started.url;
+
+        const { body } = await api('GET', '/api/stories');
+        storyId = body.data.find((s) => s.story_key === 'STORY-101').id;
+    });
+
+    after(async () => {
+        await stopServer(child);
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+    });
+
+    test('the PUT succeeds and records no run', async () => {
+        const before = await runCount();
+
+        const { status, body } = await api('PUT', `/api/stories/${storyId}`, { status: 'READY_FOR_DEV' });
+        assert.strictEqual(status, 200, 'moving a card into the staging lane must be allowed');
+        assert.strictEqual(body.data.status, 'READY_FOR_DEV', 'and it must actually land there');
+
+        assert.strictEqual(
+            await runCount(),
+            before,
+            'Ready for Dev means "specified and ready to pick up", not "start coding it now"'
+        );
+    });
+
+    test('the hyphenated spelling the board and the sync scripts write behaves identically', async () => {
+        await api('PUT', `/api/stories/${storyId}`, { status: 'BACKLOG' });
+        const before = await runCount();
+
+        const { status, body } = await api('PUT', `/api/stories/${storyId}`, { status: 'ready-for-dev' });
+        assert.strictEqual(status, 200);
+        assert.strictEqual(body.data.status, 'READY_FOR_DEV', 'the tolerant spelling must persist as the canonical id');
+        assert.strictEqual(await runCount(), before, 'and must not slip past the auto_trigger gate either');
+    });
+
+    test('a lane that IS configured to auto-run still does', async () => {
+        // The contrast is the point: without it, "no run" could just as well mean
+        // the trigger is broken for every lane.
+        const before = await runCount();
+
+        const { status } = await api('PUT', `/api/stories/${storyId}`, { status: 'IN_PROGRESS' });
+        assert.strictEqual(status, 200);
+
+        assert.strictEqual(await runCount(), before + 1, 'In Progress keeps auto-triggering, so the gate is per-stage');
     });
 });

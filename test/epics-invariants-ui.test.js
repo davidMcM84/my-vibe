@@ -258,6 +258,8 @@ const PALETTE = {
     'red-300': '#fca5a5',
     'red-400': '#f87171',
     'rose-300': '#fda4af',
+    // The Ready for Dev status badge, matching the Kanban lane tint.
+    'sky-300': '#7dd3fc',
 };
 
 const NON_COLOR_TEXT_UTILITIES = new Set([

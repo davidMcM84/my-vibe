@@ -40,6 +40,7 @@ export const STORY_STATUS_STYLES = {
     DONE: 'border-emerald-500/20 bg-emerald-500/10 text-emerald-300',
     IN_PROGRESS: 'border-indigo-500/20 bg-indigo-500/10 text-indigo-300',
     IN_REVIEW: 'border-amber-500/20 bg-amber-500/10 text-amber-300',
+    READY_FOR_DEV: 'border-sky-500/20 bg-sky-500/10 text-sky-300',
     BACKLOG: 'border-slate-700 bg-slate-800 text-slate-300',
 };
 
@@ -187,13 +188,24 @@ export function groupStoriesByEpic(epics, stories) {
     return { groups, orphanStories: storyRows.filter((s) => !claimed.has(s)) };
 }
 
-const statusStyle = (status) => STORY_STATUS_STYLES[status] || UNKNOWN_STATUS_STYLE;
+// `status` reaches here already resolved, so the lookup always hits a catalogued
+// id. hasOwnProperty rather than a bare index anyway: a raw column value of
+// `constructor` or `toString` would otherwise return a *function* off the
+// prototype, which is truthy, skips the `||` fallback and lands in className.
+const statusStyle = (status) =>
+    (Object.prototype.hasOwnProperty.call(STORY_STATUS_STYLES, status) && STORY_STATUS_STYLES[status]) || UNKNOWN_STATUS_STYLE;
 
 /* ------------------------------------------------------------------ *
  * Story card — shared by the epic groups and the unassigned panel
  * ------------------------------------------------------------------ */
 
 function StoryCard({ story }) {
+    // Deliberately the RAW value, not resolveStatus(). Unlike the board — where
+    // an unrecognised status would drop the card out of every lane and leave the
+    // "Move state" select posting the wrong option — this badge is a read-only
+    // diagnostic. Showing `WEIRD` verbatim tells the reader the row is odd;
+    // relabelling it `BACKLOG` would hide exactly what they came here to see.
+    // Pinned by "an unknown story status still renders with a readable badge".
     const status = text(story.status) || 'BACKLOG';
     const persona = normalizePersonaHandle(story.assigned_persona) || DEFAULT_PERSONA;
     const quote = text(story.user_story_text);

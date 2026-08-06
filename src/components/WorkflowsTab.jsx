@@ -2,6 +2,42 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Cpu, Search, Play, CheckCircle, Sparkles, Code, Terminal, UserCheck } from 'lucide-react';
 import { FOCUS_RING, CONTROL_CLASS, TEXTAREA_CLASS } from './Modal.jsx';
 import { AGENT_OPTIONS, modelsForAgent, defaultModelFor, resolveAgentId, resolveModelId, DEFAULT_AGENT_ID } from '../runner-catalog.js';
+import { STATUS_OPTIONS } from '../story-statuses.js';
+
+/* ------------------------------------------------------------------ *
+ * Stage automation matrix
+ * ------------------------------------------------------------------ */
+
+// What each lane's automation is *for*, in the surface's own voice. Presentation
+// only — the lane's id, its name and the workflow it runs all come from the
+// catalogue below.
+const STAGE_BLURB = {
+    BACKLOG: 'Creation',
+    READY_FOR_DEV: 'Staging',
+    IN_PROGRESS: 'Dev',
+    IN_REVIEW: 'Review',
+};
+
+// The lanes that do NOT fire their workflow unattended when a story lands in
+// them. Mirrors DEFAULT_WORKFLOW_CONFIGS in server/db.js: a story parked in the
+// staging lane must not spawn a dev run the moment it arrives — the toggle on
+// the card is how that gets turned on. Any lane not named here defaults to on,
+// which is what the three original stages have always done.
+const STAGE_DEFAULT_AUTO_OFF = new Set(['READY_FOR_DEV']);
+
+// Derived from shared/story-statuses.json rather than retyped. The fallback card
+// a project with no saved config renders has to name the same workflow the
+// Kanban Run button dispatches and the seeder writes, and both of those read the
+// catalogue — so hardcoding 'bmad-dev-story' here meant that editing the
+// catalogue silently desynced this card from both, which is the exact class of
+// drift the shared vocabulary exists to prevent. A lane with no workflow
+// (Completed) gets no card: there is nothing left to automate.
+const STAGE_CARDS = STATUS_OPTIONS.filter((s) => s.defaultWorkflow).map((s) => ({
+    stage: s.id,
+    label: STAGE_BLURB[s.id] ? `${s.label} / ${STAGE_BLURB[s.id]}` : s.label,
+    defaultWf: s.defaultWorkflow,
+    defaultAuto: STAGE_DEFAULT_AUTO_OFF.has(s.id) ? 0 : 1,
+}));
 
 /**
  * The BMAD workflows runner surface (Story 3.4, AC #1, #2, #5).
@@ -502,18 +538,16 @@ export default function WorkflowsTab({
                     </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    {[
-                        { stage: 'BACKLOG', label: 'Backlog / Creation', defaultWf: 'bmad-create-story' },
-                        { stage: 'IN_PROGRESS', label: 'In Progress / Dev', defaultWf: 'bmad-dev-story' },
-                        { stage: 'IN_REVIEW', label: 'In Review / Review', defaultWf: 'bmad-code-review' },
-                    ].map((stg) => {
+                {/* Four stage cards, so the breakpoints step 1 → 2 → 4 rather
+                    than leaving a lone orphan on a three-up row. */}
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {STAGE_CARDS.map((stg) => {
                         const cfg = workflowConfigs.find((c) => c.stage === stg.stage) || {
                             stage: stg.stage,
                             workflow_name: stg.defaultWf,
                             runner_agent: DEFAULT_AGENT_ID,
                             runner_model: defaultModelFor(DEFAULT_AGENT_ID),
-                            auto_trigger: 1,
+                            auto_trigger: stg.defaultAuto,
                         };
 
                         // Both selects render straight off shared/runner-catalog.json,

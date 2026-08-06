@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { generateMasterPrompt } = require('./prompt-generator');
 const { isKnownAgent, isKnownModel, defaultModelFor, DEFAULT_AGENT } = require('./model-catalog');
+const { normalizeStatus, defaultWorkflowFor } = require('./story-statuses');
 
 // The catalogue's ids are charset-validated where they are loaded, but the DDL
 // below interpolates them rather than binding them, so the escape happens here
@@ -230,6 +231,19 @@ function initDb() {
     // are guaranteed to exist, and before anything is seeded or served.
     repairRunnerSelections();
 
+    // Same story for `stories.status`: rows written by the sync scripts and the
+    // SQL console spell the same lane `ready-for-dev` or `COMPLETED`, and the
+    // board buckets by exact match, so those cards were rendered by no column at
+    // all. Fold the drifted spellings onto their catalogued ids on the same pass.
+    repairStoryStatuses();
+
+    // And the other side of the same match: a stage is compared to
+    // `stories.status` by exact equality when the auto-trigger fires, so a
+    // config row spelled `READY-FOR-DEV` can never fire. Must run BEFORE
+    // seedWorkflowConfigs() below, so a legacy row is renamed and then counted
+    // as present rather than having a canonical duplicate inserted beside it.
+    repairWorkflowConfigStages();
+
     // Compound Multi-Tenant Indexes for Fast, Isolated Querying
     db.exec(`
         CREATE INDEX IF NOT EXISTS idx_epics_project ON epics(project_id, epic_key);
@@ -249,13 +263,14 @@ function initDb() {
         seedSampleData();
     }
 
-    // Databases that predate workflow_configs get the same defaults a brand new
-    // project does — seedSampleData() and this top-up branch both read
-    // DEFAULT_WORKFLOW_CONFIGS so the runner never depends on which path ran.
-    const cfgCount = db.prepare('SELECT COUNT(*) as count FROM workflow_configs').get().count;
-    if (cfgCount === 0) {
-        seedWorkflowConfigs();
-    }
+    // Databases that predate workflow_configs — or that predate a stage added in
+    // a later release — get the same defaults a brand new project does.
+    // seedSampleData() and this top-up call both read DEFAULT_WORKFLOW_CONFIGS,
+    // so the runner never depends on which path ran. The call is unconditional
+    // because the old `COUNT(*) = 0` gate meant a database that already held
+    // cfg_1..cfg_3 could never receive READY_FOR_DEV; seedWorkflowConfigs()
+    // itself skips every stage that is already configured.
+    seedWorkflowConfigs();
 
     // AD-3: regenerate the master prompt bridge whenever the schema is
     // (re)initialized or migrated, so MYVIBE.md always mirrors the live DDL
@@ -323,12 +338,65 @@ function repairRunnerSelections() {
 
                 if (agent === storedAgent && model === storedModel) continue;
                 update.run(agent, model, row.id);
-                console.log(
+                // stderr for the same reason repairStoryStatuses() uses it: this
+                // runs inside server/mcp.js's process before its JSON-RPC
+                // transport is up, and a plain-text line on stdout breaks the
+                // handshake. Same latent bug, same one-word fix.
+                console.error(
                     `🔧 Repaired runner selection: ${table}.${row.id} ` +
                     `${JSON.stringify(storedAgent)}/${JSON.stringify(storedModel)} → ` +
                     `${JSON.stringify(agent)}/${JSON.stringify(model)}`
                 );
             }
+        }
+    })();
+}
+
+/**
+ * Rewrites drifted `stories.status` spellings onto their catalogued ids.
+ *
+ * Built exactly like repairRunnerSelections() above: one transaction, no-op rows
+ * skipped, `updated_at` untouched (a maintenance rewrite is not a user edit and
+ * must not reorder anything sorted by it), every rewrite announced on **stderr**.
+ *
+ * stderr, not stdout, and this is load-bearing rather than stylistic: server/mcp.js
+ * requires this module at line 10, so initDb() — and therefore this repair — runs
+ * before the MCP transport exists, and mcp.js speaks JSON-RPC over stdout. A
+ * `🔧 Repaired…` line on stdout is a non-JSON frame that breaks the very first
+ * `initialize` handshake, which test/mcp-server.test.js pins as "stdout must stay
+ * pure JSON-RPC". It only ever fires on the first boot after an upgrade of a real
+ * database — precisely the boot this repair exists for — so a fresh-scaffold test
+ * can never catch it.
+ *
+ * Only values that *normalize* onto a catalogued id are rewritten — the
+ * separator spellings (`ready-for-dev`) and the alias spellings (`COMPLETED`).
+ * A value that resolves to nothing at all is deliberately left where it is:
+ * unlike a retired model id, which is spawned verbatim and fails, an unknown
+ * status costs nothing at rest, and resolveStatus() already renders such a row
+ * in the Backlog lane rather than dropping it. Silently rewriting it would
+ * destroy whatever the operator meant by it. A NULL or blank status is left
+ * alone for the same reason the runner repair leaves an unset column alone.
+ *
+ * `workflow_runs.status` is deliberately not touched: its COMPLETED means "this
+ * run finished", not "this story is done", and the alias map would corrupt it.
+ */
+function repairStoryStatuses() {
+    db.transaction(() => {
+        const rows = db.prepare('SELECT id, status FROM stories').all();
+        const update = db.prepare('UPDATE stories SET status = ? WHERE id = ?');
+
+        for (const row of rows) {
+            const stored = typeof row.status === 'string' && row.status.trim() !== '' ? row.status : null;
+            if (stored === null) continue;
+
+            const repaired = normalizeStatus(stored);
+            if (repaired === null || repaired === stored) continue;
+
+            update.run(repaired, row.id);
+            console.error(
+                `🔧 Repaired story status: stories.${row.id} ` +
+                `${JSON.stringify(stored)} → ${JSON.stringify(repaired)}`
+            );
         }
     })();
 }
@@ -346,28 +414,146 @@ function regeneratePromptBridge(targetDb = db, outputPath = undefined) {
     }
 }
 
+/**
+ * Folds drifted `workflow_configs.stage` spellings onto their catalogued ids.
+ *
+ * `/api/workflow-configs` PUT now canonicalises the stage on write, but rows
+ * written before that did a plain `.toUpperCase()` — so a user who once sent
+ * `{stage:'ready-for-dev'}` holds `READY-FOR-DEV`, which matches no story status
+ * and can therefore never auto-trigger. It is invisible on the Workflows tab
+ * (that looks up `c.stage === stg.stage`) yet still comes back from GET.
+ *
+ * This matters more since seeding became unconditional: without this pass, the
+ * top-up would see no `READY_FOR_DEV` row, insert a fresh one beside the legacy
+ * one, and leave the project with two Ready-for-Dev lanes — one carrying the
+ * user's settings and permanently dead, one live with defaults. Renaming first
+ * means the top-up finds the stage present and skips it, so the user's own
+ * agent, model and auto_trigger survive the upgrade.
+ *
+ * Only stages that normalize onto a catalogued status are touched.
+ * `workflow_configs.stage` is deliberately not restricted to lifecycle columns —
+ * the PUT accepts any stage name — so anything outside the vocabulary is left
+ * exactly as written.
+ */
+function repairWorkflowConfigStages() {
+    db.transaction(() => {
+        const rows = db.prepare('SELECT id, project_id, stage FROM workflow_configs').all();
+        const canonicalTaken = db.prepare(
+            'SELECT id FROM workflow_configs WHERE project_id = ? AND stage = ? AND id != ?'
+        );
+        const rename = db.prepare('UPDATE workflow_configs SET stage = ? WHERE id = ?');
+        const drop = db.prepare('DELETE FROM workflow_configs WHERE id = ?');
+
+        for (const row of rows) {
+            const stored = typeof row.stage === 'string' ? row.stage : null;
+            if (stored === null) continue;
+
+            const canonical = normalizeStatus(stored);
+            if (canonical === null || canonical === stored) continue;
+
+            // UNIQUE(project_id, stage) — if the canonical spelling is already
+            // configured, the drifted row is unreachable duplicate config rather
+            // than a row worth preserving, and renaming it would abort the boot.
+            if (canonicalTaken.get(row.project_id, canonical, row.id)) {
+                drop.run(row.id);
+                console.error(
+                    `🔧 Dropped dead workflow config: ${row.id} ` +
+                    `${JSON.stringify(stored)} duplicates the live ${JSON.stringify(canonical)} lane`
+                );
+                continue;
+            }
+
+            rename.run(canonical, row.id);
+            console.error(
+                `🔧 Repaired workflow config stage: ${row.id} ` +
+                `${JSON.stringify(stored)} → ${JSON.stringify(canonical)}`
+            );
+        }
+    })();
+}
+
 // STORY-301: the Kanban column → BMAD workflow map a new project starts with.
 // Single source of truth for both seeding paths in initDb(); the runner defaults
 // match the /api/workflow-configs PUT defaults so a config written through the
 // API and one written by the scaffolder describe the same execution.
+//
+// The workflow each stage maps to is read from shared/story-statuses.json, not
+// retyped, so a lane and its automation cannot name different workflows.
+// `auto_trigger` is a per-row property rather than the literal `1` the INSERT
+// used to carry: READY_FOR_DEV is a staging lane, and a story parked there must
+// NOT spawn an unattended dev run the moment it lands. Turning it on is a
+// product decision (the toggle is on the Workflows tab).
+//
+// The stage ids ARE still literals here, and deliberately so: which lanes get
+// automation is a product choice, not "all of them" (DONE has no workflow at
+// all). The two guards below are what keep these literals honest against a
+// catalogue rename — `defaultWorkflowFor` throws on an id the catalogue does not
+// know, and the explicit null check catches a lane that has no workflow to seed
+// before SQLite reports it as a bare NOT NULL violation mid-boot.
+//
+// The row ids are fixed per stage rather than derived from catalogue order: a
+// database seeded by an older build already holds cfg_1..cfg_3, and renumbering
+// them would make the top-up below collide on the primary key instead of adding
+// the missing stage.
 const DEFAULT_WORKFLOW_CONFIGS = [
-    { id: 'cfg_1', stage: 'BACKLOG', workflow_name: 'bmad-create-story' },
-    { id: 'cfg_2', stage: 'IN_PROGRESS', workflow_name: 'bmad-dev-story' },
-    { id: 'cfg_3', stage: 'IN_REVIEW', workflow_name: 'bmad-code-review' },
-];
+    { id: 'cfg_1', stage: 'BACKLOG', auto_trigger: 1 },
+    { id: 'cfg_2', stage: 'IN_PROGRESS', auto_trigger: 1 },
+    { id: 'cfg_3', stage: 'IN_REVIEW', auto_trigger: 1 },
+    { id: 'cfg_4', stage: 'READY_FOR_DEV', auto_trigger: 0 },
+].map((cfg) => {
+    // Throws with the offending id and the catalogue path if the stage was
+    // renamed or dropped in shared/story-statuses.json.
+    const workflow_name = defaultWorkflowFor(cfg.stage);
+    if (workflow_name === null) {
+        throw new Error(
+            `Cannot seed workflow_configs for stage '${cfg.stage}': shared/story-statuses.json ` +
+            `gives it no defaultWorkflow, but workflow_configs.workflow_name is NOT NULL. ` +
+            `Either give the status a workflow or drop it from DEFAULT_WORKFLOW_CONFIGS.`
+        );
+    }
+    return { ...cfg, workflow_name };
+});
 // Taken from the catalogue rather than retyped, so a seeded config can never
 // describe an execution the API would now reject.
 const DEFAULT_RUNNER_AGENT = DEFAULT_AGENT;
 const DEFAULT_RUNNER_MODEL = defaultModelFor(DEFAULT_AGENT);
 
+/**
+ * Inserts every default stage config the project is missing.
+ *
+ * This used to fire only when `workflow_configs` was completely empty, which
+ * meant an existing project.db could never gain a stage added in a later
+ * release — the new lane's Run button would work but its automation row would
+ * simply not exist. Keying the top-up on `(project_id, stage)` instead makes it
+ * idempotent per stage: an already-configured stage is skipped, so a config the
+ * user edited is never overwritten and a second boot writes nothing.
+ *
+ * The insert is skipped entirely for a project id that does not exist —
+ * `foreign_keys = ON` would otherwise abort the whole boot on a database whose
+ * project is named something other than `proj_myvibe`.
+ */
 function seedWorkflowConfigs(projectId = 'proj_myvibe') {
+    if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(projectId)) return;
+
+    const stageTaken = db.prepare('SELECT 1 FROM workflow_configs WHERE project_id = ? AND stage = ?');
+    const idTaken = db.prepare('SELECT 1 FROM workflow_configs WHERE id = ?');
     const insert = db.prepare(`
         INSERT INTO workflow_configs (id, project_id, stage, workflow_name, runner_agent, runner_model, auto_trigger)
-        VALUES (?, ?, ?, ?, ?, ?, 1)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
-    for (const cfg of DEFAULT_WORKFLOW_CONFIGS) {
-        insert.run(cfg.id, projectId, cfg.stage, cfg.workflow_name, DEFAULT_RUNNER_AGENT, DEFAULT_RUNNER_MODEL);
-    }
+
+    db.transaction(() => {
+        for (const cfg of DEFAULT_WORKFLOW_CONFIGS) {
+            if (stageTaken.get(projectId, cfg.stage)) continue;
+            // `id` is the primary key and these literals are shared across
+            // projects, so a second project — or a row an older build wrote
+            // under the same id — would collide. Fall back to a stage-derived
+            // id, and give up rather than throw if even that is taken.
+            const id = idTaken.get(cfg.id) ? `cfg_${projectId}_${cfg.stage.toLowerCase()}` : cfg.id;
+            if (idTaken.get(id)) continue;
+            insert.run(id, projectId, cfg.stage, cfg.workflow_name, DEFAULT_RUNNER_AGENT, DEFAULT_RUNNER_MODEL, cfg.auto_trigger);
+        }
+    })();
 }
 
 function seedSampleData() {

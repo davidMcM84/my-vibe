@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { CheckCircle2, Clock, PlayCircle, AlertCircle, User, ChevronRight, Plus, CheckSquare, Square, Cpu, Play, Terminal, Sparkles } from 'lucide-react';
+import { CheckCircle2, Clock, PlayCircle, AlertCircle, User, ChevronRight, Plus, ClipboardCheck, CheckSquare, Square, Cpu, Play, Terminal, Sparkles } from 'lucide-react';
 import { AGENT_OPTIONS, modelsForAgent, defaultModelFor, resolveAgentId, resolveModelId } from '../runner-catalog.js';
+import { STATUS_OPTIONS, resolveStatus } from '../story-statuses.js';
 
 /**
  * @param {object}   props
@@ -23,12 +24,27 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
   const [runs, setRuns] = useState([]);
   const [runningWorkflow, setRunningWorkflow] = useState(false);
 
-  const columns = [
-    { id: 'BACKLOG', title: 'Backlog', icon: Clock, color: 'border-slate-700 bg-slate-900/30 text-slate-400', defaultWorkflow: 'bmad-create-story' },
-    { id: 'IN_PROGRESS', title: 'In Progress', icon: PlayCircle, color: 'border-indigo-500/40 bg-indigo-950/20 text-indigo-400', defaultWorkflow: 'bmad-dev-story' },
-    { id: 'IN_REVIEW', title: 'In Review', icon: AlertCircle, color: 'border-amber-500/40 bg-amber-950/20 text-amber-400', defaultWorkflow: 'bmad-code-review' },
-    { id: 'DONE', title: 'Completed', icon: CheckCircle2, color: 'border-emerald-500/40 bg-emerald-950/20 text-emerald-400', defaultWorkflow: null },
-  ];
+  // Purely presentational: which icon and tint each lane wears. The lanes
+  // themselves — their ids, their labels, their order and the workflow each one
+  // runs — come from shared/story-statuses.json, the same file the API
+  // validates against, so a status the server will happily store can never be
+  // missing a column again. A lane with no entry here still renders, in the
+  // neutral Backlog skin, rather than throwing.
+  const COLUMN_SKINS = {
+    BACKLOG: { icon: Clock, color: 'border-slate-700 bg-slate-900/30 text-slate-400' },
+    READY_FOR_DEV: { icon: ClipboardCheck, color: 'border-sky-500/40 bg-sky-950/20 text-sky-400' },
+    IN_PROGRESS: { icon: PlayCircle, color: 'border-indigo-500/40 bg-indigo-950/20 text-indigo-400' },
+    IN_REVIEW: { icon: AlertCircle, color: 'border-amber-500/40 bg-amber-950/20 text-amber-400' },
+    DONE: { icon: CheckCircle2, color: 'border-emerald-500/40 bg-emerald-950/20 text-emerald-400' },
+  };
+  const DEFAULT_SKIN = COLUMN_SKINS.BACKLOG;
+
+  const columns = STATUS_OPTIONS.map((status) => ({
+    id: status.id,
+    title: status.label,
+    defaultWorkflow: status.defaultWorkflow,
+    ...(COLUMN_SKINS[status.id] || DEFAULT_SKIN),
+  }));
 
   const personaBadges = {
     mary: { label: '@mary (BA)', color: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' },
@@ -113,7 +129,7 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
             Interactive Vibe Kanban Board
           </h2>
           <p className="text-xs text-slate-400">
-            Column status moves auto-trigger BMAD Loop workflows (<code className="text-indigo-300 font-mono">/bmad-create-story</code>, <code className="text-indigo-300 font-mono">/bmad-dev-story</code>, <code className="text-indigo-300 font-mono">/bmad-code-review</code>) with configured Agent & Model.
+            Column status moves auto-trigger BMAD Loop workflows (<code className="text-indigo-300 font-mono">/bmad-create-story</code>, <code className="text-indigo-300 font-mono">/bmad-dev-story</code>, <code className="text-indigo-300 font-mono">/bmad-code-review</code>) with configured Agent & Model. <span className="text-slate-500">Ready for Dev is a staging lane — its workflow runs only when you press Run.</span>
           </p>
         </div>
         <button
@@ -126,10 +142,15 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
       </div>
 
       {/* Kanban Columns */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
         {columns.map((col) => {
           const Icon = col.icon;
-          const colStories = stories.filter((s) => s.status === col.id);
+          // Bucketing on `s.status === col.id` is what made STORY-303
+          // (`ready-for-dev`) and STORY-302 (`COMPLETED`) invisible: neither
+          // literal matched a lane, so nothing rendered them at all. Resolving
+          // first means every row lands in exactly one column — an unknown
+          // status in Backlog rather than nowhere.
+          const colStories = stories.filter((s) => resolveStatus(s.status) === col.id);
 
           return (
             <div key={col.id} className="flex flex-col rounded-xl bg-slate-900/50 border border-slate-800/80 p-3 min-h-[500px]">
@@ -196,16 +217,20 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
                       <div className="flex flex-col space-y-2 pt-2 border-t border-slate-800/80 text-xs">
                         <div className="flex items-center justify-between">
                           <span className="text-[11px] text-slate-500">Move state:</span>
+                          {/* `value` is resolved, not raw: a select whose value
+                              matches none of its options renders unselected and
+                              would silently post its first option on the next
+                              change — turning a status nobody recognised into
+                              Backlog behind the user's back. */}
                           <select
-                            value={story.status}
+                            value={resolveStatus(story.status)}
                             onClick={(e) => e.stopPropagation()}
                             onChange={(e) => onUpdateStoryStatus(story.id, e.target.value)}
                             className="bg-slate-950 border border-slate-800 rounded text-[11px] text-slate-300 px-2 py-1 focus:outline-none focus:border-indigo-500"
                           >
-                            <option value="BACKLOG">Backlog</option>
-                            <option value="IN_PROGRESS">In Progress</option>
-                            <option value="IN_REVIEW">In Review</option>
-                            <option value="DONE">Completed</option>
+                            {STATUS_OPTIONS.map((opt) => (
+                              <option key={opt.id} value={opt.id}>{opt.label}</option>
+                            ))}
                           </select>
                         </div>
 

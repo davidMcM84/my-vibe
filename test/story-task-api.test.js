@@ -222,7 +222,7 @@ describe('Stories REST API (AC #1, #2, #3, #5, #6)', () => {
     test('PUT /api/stories/:id transitions status, audits the mutation, and preserves omitted fields', async () => {
         const { projectId, storyId, story } = await makeStory('Story Update');
 
-        for (const status of ['IN_PROGRESS', 'IN_REVIEW', 'DONE', 'BACKLOG']) {
+        for (const status of ['READY_FOR_DEV', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'BACKLOG']) {
             const res = await api('PUT', `/api/stories/${storyId}`, { status });
             assert.strictEqual(res.status, 200, `transition to ${status} failed: ${JSON.stringify(res.body)}`);
             assert.strictEqual(res.body.ok, true);
@@ -246,13 +246,13 @@ describe('Stories REST API (AC #1, #2, #3, #5, #6)', () => {
         assert.strictEqual(full.body.data.story_key, story.story_key, 'story_key must be immutable');
         assert.notStrictEqual(full.body.data.updated_at, null, 'updated_at must be maintained');
 
-        // AD-6: every state mutation leaves an audit record behind — 4 status
-        // transitions above plus this full update means 5 audit rows
+        // AD-6: every state mutation leaves an audit record behind — 5 status
+        // transitions above plus this full update means 6 audit rows
         const updates = (await projectLogs(projectId)).filter(l =>
             /UPDATE stories/i.test(l.sql_statements_executed || '') &&
             (l.summary || '').includes(story.story_key)
         );
-        assert.strictEqual(updates.length, 5, 'AC #6: every story update must append exactly one persona_logs record');
+        assert.strictEqual(updates.length, 6, 'AC #6: every story update must append exactly one persona_logs record');
         assert.ok(updates.every(l => l.action_type), 'audit records must carry an action_type');
         assert.ok(
             updates.some(l => l.persona_name === 'winston'),
@@ -274,6 +274,8 @@ describe('Stories REST API (AC #1, #2, #3, #5, #6)', () => {
 
         const invalid = [
             { status: 'SHIPPED' },
+            { status: 'NOT_A_STATUS' },
+            { status: 'not-a-status' },
             { status: '' },
             { title: '   ' },
             { user_story_text: '' },
@@ -285,6 +287,44 @@ describe('Stories REST API (AC #1, #2, #3, #5, #6)', () => {
             assert.strictEqual(status, 400, `payload ${JSON.stringify(payload)} must be rejected`);
             assert.strictEqual(body.ok, false);
             assert.strictEqual(typeof body.error, 'string');
+        }
+
+        // Normalizing separators must not turn the vocabulary into a suggestion:
+        // a value that survives normalization and still names no status is a
+        // client mistake and keeps answering 400 with the list of real ones.
+        const { body: rejected } = await api('PUT', `/api/stories/${storyId}`, { status: 'NOT_A_STATUS' });
+        assert.match(rejected.error, /Story status must be one of:/);
+        assert.match(rejected.error, /READY_FOR_DEV/, 'the message must name the statuses that ARE accepted');
+
+        const untouched = await api('GET', `/api/stories`);
+        const row = untouched.body.data.find(s => s.id === storyId);
+        assert.strictEqual(row.status, 'BACKLOG', 'a rejected status must not be persisted');
+    });
+
+    // The board, the sync scripts and the SQL console have each written a
+    // different separator for the same lane at some point. The API accepts every
+    // spelling that resolves onto a catalogued status and stores the canonical
+    // one, so the board can keep bucketing by exact match.
+    test('PUT /api/stories/:id accepts drifted status spellings and persists the canonical id', async () => {
+        const { storyId } = await makeStory('Story Status Spelling');
+
+        for (const [sent, stored] of [
+            ['ready-for-dev', 'READY_FOR_DEV'],
+            ['Ready For Dev', 'READY_FOR_DEV'],
+            ['  in progress  ', 'IN_PROGRESS'],
+            ['COMPLETED', 'DONE'],
+            ['done', 'DONE'],
+        ]) {
+            const { status, body } = await api('PUT', `/api/stories/${storyId}`, { status: sent });
+            assert.strictEqual(status, 200, `'${sent}' must be accepted: ${JSON.stringify(body)}`);
+            assert.strictEqual(body.data.status, stored, `'${sent}' must persist as ${stored}`);
+
+            const { body: reread } = await api('GET', '/api/stories');
+            assert.strictEqual(
+                reread.data.find(s => s.id === storyId).status,
+                stored,
+                `'${sent}' must be readable back as ${stored}, not as itself`
+            );
         }
     });
 });

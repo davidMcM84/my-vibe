@@ -1,6 +1,7 @@
 import React from 'react';
 import { Layers, CheckCircle2, PlayCircle, ShieldCheck, History, Database, Sparkles, TrendingUp } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts';
+import { resolveStatus } from '../story-statuses.js';
 
 /* ------------------------------------------------------------------ *
  * Chart palette
@@ -14,9 +15,10 @@ import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, BarChart, Bar, XAxis
  * ------------------------------------------------------------------ */
 
 export const STATUS_COLORS = {
-    DONE: '#10b981',        // emerald-500 — 7.4:1 on obsidian
-    IN_PROGRESS: '#6366f1', // --color-primary
-    BACKLOG: '#64748b',     // slate-500 — 4.1:1, fine for a graphical mark
+    DONE: '#10b981',          // emerald-500 — 7.4:1 on obsidian
+    IN_PROGRESS: '#6366f1',   // --color-primary
+    READY_FOR_DEV: '#0ea5e9', // sky-500 — 7.0:1, matching the Kanban lane tint
+    BACKLOG: '#64748b',       // slate-500 — 4.1:1, fine for a graphical mark
 };
 
 const CHART_INK = '#f1f5f9';  // --color-ink
@@ -26,6 +28,7 @@ const CHART_AXIS = '#94a3b8'; // slate-400 — 7.5:1 axis labels
 export const CHART_HEX = [
     STATUS_COLORS.DONE,
     STATUS_COLORS.IN_PROGRESS,
+    STATUS_COLORS.READY_FOR_DEV,
     STATUS_COLORS.BACKLOG,
     CHART_INK,
     CHART_GRID,
@@ -95,9 +98,20 @@ export function computeOverviewMetrics({ stories, epics, sprints, invariants } =
 
     const activeSprint = sprintRows.find((s) => s.status === 'ACTIVE') || sprintRows[0] || null;
 
-    const doneStories = storyRows.filter((s) => s.status === 'DONE').length;
-    const inProgressStories = storyRows.filter((s) => s.status === 'IN_PROGRESS' || s.status === 'IN_REVIEW').length;
-    const backlogStories = storyRows.filter((s) => s.status === 'BACKLOG').length;
+    // Every bucket reads the *resolved* status, never the raw column. These are
+    // exact-equality allow-lists, so anything outside them is counted nowhere and
+    // the slices silently stop summing to Total Stories — and rows outside them
+    // provably exist: the boot repair deliberately leaves an unrecognised status
+    // where the operator wrote it, and a NULL status alone. The board renders
+    // both in Backlog (KanbanTab.jsx:153), so counting them anywhere else — or
+    // nowhere — is the two surfaces disagreeing about the same row.
+    const lane = (s) => resolveStatus(s.status);
+
+    const doneStories = storyRows.filter((s) => lane(s) === 'DONE').length;
+    const inProgressStories = storyRows.filter((s) => lane(s) === 'IN_PROGRESS' || lane(s) === 'IN_REVIEW').length;
+    // Ready for Dev is counted on its own rather than folded into the backlog.
+    const readyForDevStories = storyRows.filter((s) => lane(s) === 'READY_FOR_DEV').length;
+    const backlogStories = storyRows.filter((s) => lane(s) === 'BACKLOG').length;
     const totalStories = storyRows.length;
 
     const epicProgress = epicRows.map((epic, index) => {
@@ -121,6 +135,7 @@ export function computeOverviewMetrics({ stories, epics, sprints, invariants } =
         totalStories,
         doneStories,
         inProgressStories,
+        readyForDevStories,
         backlogStories,
         epicCount: epicRows.length,
         invariantCount: invariantRows.length,
@@ -240,6 +255,7 @@ export default function OverviewTab({ stories, epics, sprints, invariants, logs,
         totalStories,
         doneStories,
         inProgressStories,
+        readyForDevStories,
         backlogStories,
         epicCount,
         invariantCount,
@@ -250,12 +266,13 @@ export default function OverviewTab({ stories, epics, sprints, invariants, logs,
     const statusData = [
         { name: 'Completed', value: doneStories, color: STATUS_COLORS.DONE },
         { name: 'In Progress', value: inProgressStories, color: STATUS_COLORS.IN_PROGRESS },
+        { name: 'Ready for Dev', value: readyForDevStories, color: STATUS_COLORS.READY_FOR_DEV },
         { name: 'Backlog', value: backlogStories, color: STATUS_COLORS.BACKLOG },
     ];
 
     const statusAlt =
         `Story status distribution: ${doneStories} completed, ${inProgressStories} in progress, ` +
-        `${backlogStories} in backlog, out of ${totalStories} stories.`;
+        `${readyForDevStories} ready for dev, ${backlogStories} in backlog, out of ${totalStories} stories.`;
     const velocityAlt =
         `Epic velocity: completed versus remaining stories across ${epicCount} ` +
         `${epicCount === 1 ? 'epic' : 'epics'}.`;

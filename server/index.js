@@ -7,6 +7,7 @@ const db = require('./db');
 const { isDDL } = require('./prompt-generator');
 const { triggerWorkflowRun, runnerEvents, cancelAllRuns, TERMINAL_STATUSES } = require('./runner');
 const { DEFAULT_AGENT, defaultModelFor, isKnownModel, readRunnerAgent, readRunnerModel } = require('./model-catalog');
+const { STATUS_IDS, DEFAULT_STATUS, normalizeStatus } = require('./story-statuses');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -89,20 +90,32 @@ function auditLog(projectId, persona, actionType, summary, sqlExecuted) {
 
 // The status vocabularies are part of the contract (AC #1, AC #4) — anything
 // outside them is a client mistake, not a new workflow state, so reject it.
-const STORY_STATUSES = ['BACKLOG', 'IN_PROGRESS', 'IN_REVIEW', 'DONE'];
+//
+// The story vocabulary is NOT retyped here: it comes from
+// shared/story-statuses.json, the same file the Kanban board builds its columns
+// from, so the API can never accept a status no lane renders. The task
+// vocabulary is a separate, unrelated set and stays a literal — its COMPLETED
+// is a task state, not the story alias of DONE.
+const STORY_STATUSES = STATUS_IDS;
 const TASK_STATUSES = ['PENDING', 'IN_PROGRESS', 'COMPLETED'];
 
 // Reads a status field off a request body against its allowed vocabulary.
 // Returns { value } on success or { error } describing what was wrong.
-function readStatus(body, allowed, label, fallback) {
+//
+// `normalize` folds the separator and alias spellings a caller may legitimately
+// send (`ready-for-dev`, `COMPLETED`) onto the stored id before the membership
+// check; a value that survives normalization and still misses the vocabulary is
+// a client mistake and keeps answering 400. Vocabularies without a normalizer —
+// tasks — fall back to the plain uppercase they have always used.
+function readStatus(body, allowed, label, fallback, normalize) {
     if (!provided(body, 'status')) return { value: fallback };
     const status = cleanText(body.status);
     if (!status) return { error: `${label} status must be a non-empty string` };
-    const upper = status.toUpperCase();
-    if (!allowed.includes(upper)) {
+    const resolved = typeof normalize === 'function' ? normalize(status) : status.toUpperCase();
+    if (!resolved || !allowed.includes(resolved)) {
         return { error: `${label} status must be one of: ${allowed.join(', ')}` };
     }
-    return { value: upper };
+    return { value: resolved };
 }
 
 // Single-quote escaping for the human-readable SQL echoed into persona_logs
@@ -587,7 +600,7 @@ app.post('/api/stories', (req, res) => {
             if (!assigned_persona) return sendErr(res, 400, 'Story assigned_persona must be a non-empty string');
         }
 
-        const statusResult = readStatus(body, STORY_STATUSES, 'Story', 'BACKLOG');
+        const statusResult = readStatus(body, STORY_STATUSES, 'Story', DEFAULT_STATUS, normalizeStatus);
         if (statusResult.error) return sendErr(res, 400, statusResult.error);
         const status = statusResult.value;
 
@@ -665,7 +678,7 @@ app.put('/api/stories/:id', (req, res) => {
             if (!existing) throw { status: 404, message: 'Story not found' };
             previousStatus = existing.status;
 
-            const statusResult = readStatus(body, STORY_STATUSES, 'Story', existing.status);
+            const statusResult = readStatus(body, STORY_STATUSES, 'Story', existing.status, normalizeStatus);
             if (statusResult.error) throw { status: 400, message: statusResult.error };
             const status = statusResult.value;
 
@@ -733,8 +746,21 @@ app.put('/api/stories/:id', (req, res) => {
             return db.prepare('SELECT * FROM stories WHERE id = ?').get(id);
         })();
 
-        // Check if status changed and if automated workflow trigger is configured
-        if (previousStatus !== updatedStory.status) {
+        // Check if status changed and if automated workflow trigger is configured.
+        //
+        // `previousStatus` is the RAW stored column while `updatedStory.status` is
+        // normalized, so comparing them directly asks "did the spelling change?"
+        // when the question is "did the lane change?". Seeded invariant inv_2
+        // tells agents to write status changes with SQL UPDATE, and /api/sql and
+        // vibe_execute_sql both honour that — so a row can hold `in progress`
+        // between boots. A client then re-saving `{status:'in progress'}` changed
+        // nothing, but the raw comparison sees `'in progress' !== 'IN_PROGRESS'`
+        // and spawns an unattended bmad-dev-story run.
+        //
+        // normalizeStatus, not resolveStatus: an unresolvable previous value must
+        // still count as a change (null !== 'BACKLOG'), because moving a `WEIRD`
+        // row to Backlog genuinely is a lane change.
+        if (normalizeStatus(previousStatus) !== updatedStory.status) {
             const projectId = storyProjectId(updatedStory);
             const cfg = db.prepare('SELECT * FROM workflow_configs WHERE project_id = ? AND stage = ? AND auto_trigger = 1').get(projectId, updatedStory.status);
             if (cfg) {
@@ -785,6 +811,15 @@ app.put('/api/workflow-configs', (req, res) => {
             return sendErr(res, 400, 'stage and workflow_name are required non-empty strings');
         }
 
+        // A stage is looked up by exact match against `stories.status` when the
+        // auto-trigger fires, so it has to be stored in the very same spelling
+        // the status vocabulary canonicalises to: `ready-for-dev` and
+        // `READY_FOR_DEV` must not become two rows racing for one lane. A stage
+        // outside the vocabulary is still allowed — the table is not restricted
+        // to lifecycle columns — and keeps the plain uppercase form it has
+        // always been stored in.
+        const canonicalStage = normalizeStatus(stage) || stage.toUpperCase();
+
         // A stage config is what the auto-trigger spawns unattended, so an agent
         // or model the catalogue does not know is rejected before the upsert
         // rather than discovered later in a failed run's log. Omitting either
@@ -809,9 +844,9 @@ app.put('/api/workflow-configs', (req, res) => {
                 runner_model = excluded.runner_model,
                 auto_trigger = excluded.auto_trigger,
                 updated_at = CURRENT_TIMESTAMP
-        `).run(id, projectId, stage.toUpperCase(), workflow_name, runner_agent, runner_model, auto_trigger);
+        `).run(id, projectId, canonicalStage, workflow_name, runner_agent, runner_model, auto_trigger);
 
-        const updated = db.prepare('SELECT * FROM workflow_configs WHERE project_id = ? AND stage = ?').get(projectId, stage.toUpperCase());
+        const updated = db.prepare('SELECT * FROM workflow_configs WHERE project_id = ? AND stage = ?').get(projectId, canonicalStage);
         sendOk(res, updated);
     } catch (err) {
         sendErr(res, 500, err.message);

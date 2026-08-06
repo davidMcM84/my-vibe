@@ -112,6 +112,13 @@ const EPICS = [
 ];
 
 // e1: 2 done / 1 in progress / 1 backlog   e2: 1 done / 1 in review   e3: none
+//
+// s7 carries no epic on purpose: the READY_FOR_DEV row is here to hold the
+// status buckets to account, and hanging it off an epic would move the epic
+// ratios too and blur which assertion is measuring what. Every bucket in
+// computeOverviewMetrics is an exact-equality allow-list, so a status counted by
+// none of them makes the pie slices silently stop summing to Total Stories —
+// which is exactly what a fifth status did before it had a bucket of its own.
 const STORIES = [
     { id: 's1', epic_id: 'e1', status: 'DONE', title: 'A' },
     { id: 's2', epic_id: 'e1', status: 'DONE', title: 'B' },
@@ -119,6 +126,7 @@ const STORIES = [
     { id: 's4', epic_id: 'e1', status: 'BACKLOG', title: 'D' },
     { id: 's5', epic_id: 'e2', status: 'DONE', title: 'E' },
     { id: 's6', epic_id: 'e2', status: 'IN_REVIEW', title: 'F' },
+    { id: 's7', status: 'READY_FOR_DEV', title: 'G' },
 ];
 
 const SPRINTS = [
@@ -329,13 +337,56 @@ describe('overview surface :: metric calculations', () => {
     test('computes every headline metric from the fixture', { timeout: RUNTIME_TIMEOUT }, async () => {
         const { computeOverviewMetrics } = await loadRuntime();
         const m = computeOverviewMetrics(overviewProps());
-        assert.strictEqual(m.totalStories, 6);
+        assert.strictEqual(m.totalStories, 7);
         assert.strictEqual(m.doneStories, 3);
         assert.strictEqual(m.inProgressStories, 2, 'IN_PROGRESS and IN_REVIEW both count as in progress');
+        assert.strictEqual(m.readyForDevStories, 1, 'READY_FOR_DEV needs a bucket of its own, not a silent drop');
         assert.strictEqual(m.backlogStories, 1);
         assert.strictEqual(m.epicCount, 3);
         assert.strictEqual(m.invariantCount, 3);
-        assert.strictEqual(m.completionPercentage, 50);
+        assert.strictEqual(m.completionPercentage, 43);
+    });
+
+    test('every story is counted by exactly one status bucket', { timeout: RUNTIME_TIMEOUT }, async () => {
+        // The buckets are exact-equality allow-lists, so a status nobody added a
+        // bucket for is counted nowhere and the pie stops summing to the total.
+        // Asserting the identity rather than the four numbers is what makes this
+        // fail the day a sixth status is stored without a bucket.
+        const { computeOverviewMetrics } = await loadRuntime();
+        const m = computeOverviewMetrics(overviewProps());
+        assert.strictEqual(
+            m.doneStories + m.inProgressStories + m.readyForDevStories + m.backlogStories,
+            m.totalStories,
+            'the status buckets must account for every story row'
+        );
+    });
+
+    test('rows the boot repair deliberately leaves alone are still counted', { timeout: RUNTIME_TIMEOUT }, async () => {
+        // The identity above is vacuous while every fixture row is canonical.
+        // These four are not hypothetical: server/db.js leaves an unrecognised
+        // status exactly where the operator wrote it and leaves NULL/blank alone,
+        // and /api/sql and vibe_execute_sql can write a drifted spelling between
+        // boots. KanbanTab renders all four (unknown and null in Backlog, the
+        // drifted pair in their real lanes), so a bucket that skips them is the
+        // Overview and the board disagreeing about the same database.
+        const { computeOverviewMetrics } = await loadRuntime();
+        const stories = [
+            { id: 'u1', status: 'WEIRD', title: 'unresolvable' },
+            { id: 'u2', status: null, title: 'never set' },
+            { id: 'u3', status: 'ready-for-dev', title: 'drifted separator' },
+            { id: 'u4', status: 'COMPLETED', title: 'drifted alias' },
+        ];
+        const m = computeOverviewMetrics({ stories, epics: [], sprints: [], invariants: [] });
+
+        assert.strictEqual(m.totalStories, 4);
+        assert.strictEqual(
+            m.doneStories + m.inProgressStories + m.readyForDevStories + m.backlogStories,
+            4,
+            'the pie must sum to Total Stories even when a row holds a status no bucket names'
+        );
+        assert.strictEqual(m.backlogStories, 2, 'an unresolvable and a null status both render in Backlog');
+        assert.strictEqual(m.readyForDevStories, 1, "'ready-for-dev' is the Ready for Dev lane, not a fifth silent bucket");
+        assert.strictEqual(m.doneStories, 1, "the 'COMPLETED' alias counts as done");
     });
 
     test('the active sprint wins over sprint order, and falls back to sprints[0]', { timeout: RUNTIME_TIMEOUT }, async () => {
@@ -412,7 +463,7 @@ describe('overview surface :: active sprint banner', () => {
         const html = await renderOverview();
         assert.ok(html.includes('Sprint 1'), 'the active sprint name must be displayed');
         assert.ok(html.includes('Ship the dashboard'), 'the active sprint goal must be displayed');
-        assert.ok(html.includes('50%'), 'the calculated completion percentage must be displayed');
+        assert.ok(html.includes('43%'), 'the calculated completion percentage must be displayed');
         assert.ok(!html.includes('Sprint 0'), 'the completed sprint must not win over the ACTIVE one');
     });
 
@@ -422,7 +473,7 @@ describe('overview surface :: active sprint banner', () => {
         assert.ok(bar, 'the sprint progress bar must be addressable as data-progress="sprint"');
         assert.match(bar.props.className, /from-indigo-500/, 'AC #2 requires an indigo-to-purple gradient');
         assert.match(bar.props.className, /to-purple-500/);
-        assert.strictEqual(bar.props.style.width, '50%');
+        assert.strictEqual(bar.props.style.width, '43%');
     });
 
     test('the progress bar exposes progressbar semantics to assistive tech', { timeout: RUNTIME_TIMEOUT }, async () => {
@@ -473,7 +524,7 @@ describe('overview surface :: metric card grid', () => {
             assert.ok(html.includes(label), `missing metric card "${label}"`);
         }
         assert.ok(/3 Epics active/.test(html), 'Total Stories must caption the active epic count');
-        assert.ok(/50% sprint completed/.test(html), 'Completed Stories must caption the completion percentage');
+        assert.ok(/43% sprint completed/.test(html), 'Completed Stories must caption the completion percentage');
         assert.ok(/Assigned to AI personas/.test(html), 'In Progress must name the persona assignment');
         assert.ok(/Enforced by @winston/.test(html), 'AC #3 requires the @winston enforcement caption');
     });
@@ -489,7 +540,7 @@ describe('overview surface :: metric card grid', () => {
         };
 
         assert.deepStrictEqual(await valuesFor(), {
-            'total-stories': 6,
+            'total-stories': 7,
             'completed-stories': 3,
             'in-progress': 2,
             'invariants': 3,
@@ -537,16 +588,21 @@ describe('overview surface :: recharts visualisations', () => {
         assert.strictEqual(pies.length, 1, 'exactly one Pie');
         assert.deepStrictEqual(
             pies[0].props.data.map((d) => [d.name, d.value]),
-            [['Completed', 3], ['In Progress', 2], ['Backlog', 1]],
-            'AC #4 contracts the Completed / In Progress / Backlog status counts'
+            [['Completed', 3], ['In Progress', 2], ['Ready for Dev', 1], ['Backlog', 1]],
+            'AC #4 contracts the Completed / In Progress / Ready for Dev / Backlog status counts'
         );
         assert.strictEqual(pies[0].props.dataKey, 'value');
 
         const cells = byName(subtree, 'Cell');
-        assert.strictEqual(cells.length, 3, 'one Cell per status slice');
+        assert.strictEqual(cells.length, 4, 'one Cell per status slice');
         assert.deepStrictEqual(
             cells.map((c) => c.props.fill),
-            [STATUS_COLORS.DONE, STATUS_COLORS.IN_PROGRESS, STATUS_COLORS.BACKLOG]
+            [STATUS_COLORS.DONE, STATUS_COLORS.IN_PROGRESS, STATUS_COLORS.READY_FOR_DEV, STATUS_COLORS.BACKLOG]
+        );
+        assert.strictEqual(
+            pies[0].props.data.reduce((sum, d) => sum + d.value, 0),
+            STORIES.length,
+            'the slices must sum to the story count — a status with no slice is a silently missing wedge'
         );
         cells.forEach((c) => assert.ok(c.key, 'every Cell needs a stable key'));
 
@@ -568,7 +624,7 @@ describe('overview surface :: recharts visualisations', () => {
         const html = await renderOverview();
         // The chart itself is a 0x0 SVG here and unreadable to a screen reader
         // regardless, so the legend is the real accessible representation.
-        for (const [name, value] of [['Completed', 3], ['In Progress', 2], ['Backlog', 1]]) {
+        for (const [name, value] of [['Completed', 3], ['In Progress', 2], ['Ready for Dev', 1], ['Backlog', 1]]) {
             assert.ok(html.includes(`${name}:`), `legend entry ${name} missing`);
             assert.ok(html.includes(`>${value}<`), `legend value for ${name} missing`);
         }
@@ -583,6 +639,8 @@ describe('overview surface :: recharts visualisations', () => {
         }
         const status = elements.find((el) => el.props && el.props['data-chart'] === 'story-status');
         assert.match(status.props['aria-label'], /3 completed/i, 'the alt text must carry the real numbers');
+        assert.match(status.props['aria-label'], /1 ready for dev/i, 'every slice must be named in the text alternative');
+        assert.match(status.props['aria-label'], /out of 7 stories/i, 'the alt text must state the total the slices add up to');
     });
 
     test('the velocity BarChart plots completed vs remaining per epic', { timeout: RUNTIME_TIMEOUT }, async () => {
@@ -618,7 +676,7 @@ describe('overview surface :: recharts visualisations', () => {
     test('charts survive an empty database', { timeout: RUNTIME_TIMEOUT }, async () => {
         const elements = await overviewTree({ stories: [], epics: [] });
         const pie = byName(chartSubtree(elements, 'story-status'), 'Pie')[0];
-        assert.deepStrictEqual(pie.props.data.map((d) => d.value), [0, 0, 0]);
+        assert.deepStrictEqual(pie.props.data.map((d) => d.value), [0, 0, 0, 0]);
         const html = await renderOverview({ stories: [], epics: [] });
         assert.strictEqual(countMatches(html, /recharts-responsive-container/g), 2);
     });
