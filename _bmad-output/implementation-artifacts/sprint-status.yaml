@@ -2,7 +2,7 @@
 # Generated and updated by BMAD workflow engines
 
 generated_at: '2026-08-04T01:17:00Z'
-last_updated: '2026-08-05'
+last_updated: '2026-08-06'
 
 development_status:
   epic-1: in-progress
@@ -18,11 +18,11 @@ development_status:
   2-5-mandatory-persona-audit-trail-logging-service: done
   epic-3: in-progress
   3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header: done
-  3-2-project-and-sprint-metrics-overview-surface: backlog
+  3-2-project-and-sprint-metrics-overview-surface: done
   3-3-epics-stories-and-invariants-management-surfaces: ready-for-dev
-  3-4-bmad-workflows-runner-and-master-prompt-inspector-surfaces: ready-for-dev
-  3-5-real-time-persona-log-inspector-and-interactive-sql-console-surfaces: ready-for-dev
-  3-6-project-scaffolding-modal-surface: ready-for-dev
-  epic-4: backlog
-  4-1-4-column-drag-and-drop-kanban-board-ui: backlog
-  4-2-real-time-status-mutation-and-velocity-sync: backlog
+  3-4-bmad-workflows-runner-and-master-prompt-inspector-surfaces: done
+  3-5-real-time-persona-log-inspector-and-interactive-sql-console-surfaces: done
+  3-6-project-scaffolding-modal-surface: done
+  epic-4: in-progress
+  4-1-4-column-drag-and-drop-kanban-board-ui: in-progress
+  4-2-real-time-status-mutation-and-velocity-sync: in-progress

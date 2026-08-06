@@ -15,6 +15,7 @@
   --color-accent: #a855f7;
   --color-highlight: #06b6d4;
   --color-ink: #f1f5f9;
+  --color-scrollbar-thumb: #1e293b;
 
   --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
   --font-display: 'Outfit', ui-sans-serif, system-ui, sans-serif;
@@ -29,7 +30,7 @@
      `::-webkit-scrollbar` rules below. */
   html {
     scrollbar-width: thin;
-    scrollbar-color: #1e293b var(--color-obsidian);
+    scrollbar-color: var(--color-scrollbar-thumb) var(--color-obsidian);
   }
 
   body {

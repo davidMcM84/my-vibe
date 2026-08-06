@@ -10,6 +10,93 @@ import MasterPromptTab from './components/MasterPromptTab.jsx';
 import SqlConsoleTab from './components/SqlConsoleTab.jsx';
 import NewProjectModal from './components/NewProjectModal.jsx';
 
+/** Every entity endpoint falls back to the bootstrap project when none is selected. */
+export const DEFAULT_PROJECT_ID = 'proj_myvibe';
+
+/**
+ * Attaches the acting project to a creation payload.
+ *
+ * `POST /api/epics` and `POST /api/invariants` read `project_id` directly.
+ * `POST /api/stories` derives the project from its parent epic instead and
+ * ignores the field — it is still sent so all three mutations carry the same
+ * acting context, but the epic is what actually decides a story's project.
+ */
+export const VALID_TABS = ['overview', 'kanban', 'epics', 'workflows', 'invariants', 'logs', 'prompt', 'sql'];
+
+export function buildMutationBody(payload, projectId) {
+    const id = typeof projectId === 'string' ? projectId.trim() : '';
+    const bodyObj = payload && !Array.isArray(payload) && typeof payload === 'object' ? payload : {};
+    return { ...bodyObj, project_id: id || DEFAULT_PROJECT_ID };
+}
+
+/**
+ * Decides which project the switcher should show after a refresh.
+ *
+ * `preferredId` is the project a mutation just created (AC #4). It outranks
+ * both the previous selection and the "first project" fallback, because the
+ * refresh that follows `POST /api/projects/init` would otherwise re-select
+ * `projects[0]` and clobber the selection the modal just made.
+ *
+ * A `currentId` that names no project in the list — deleted elsewhere, or
+ * filtered out — is repaired rather than left dangling, which is what made the
+ * `<select>` render its first option while state still held the missing id.
+ */
+export function resolveSelectedProjectId(projects, currentId, preferredId) {
+    const list = Array.isArray(projects) ? projects.filter((p) => p && typeof p.id === 'string' && p.id) : [];
+    const has = (id) => typeof id === 'string' && id !== '' && list.some((p) => p.id === id);
+
+    if (has(preferredId)) return preferredId;
+    if (has(currentId)) return currentId;
+    if (list.length > 0) return list[0].id;
+    return typeof currentId === 'string' ? currentId : '';
+}
+
+/**
+ * POSTs a creation payload and reports the outcome.
+ *
+ * `onSuccess` (the state refresh) fires ONLY on a 2xx whose body parses — a
+ * 400 from a validation guard, an offline backend and an unparseable body are
+ * all failures, and refreshing on any of them would paint over the error with
+ * unchanged data and no page reload to reveal it (AC #2, #4).
+ *
+ * `fetchImpl` is injected so the zero-dependency suite can drive every branch
+ * without spawning a server.
+ */
+export async function postEntity(url, body, { fetchImpl, onSuccess } = {}) {
+    const doFetch = typeof fetchImpl === 'function' ? fetchImpl : (typeof fetch === 'function' ? fetch : null);
+    if (!doFetch) return { ok: false, error: 'No fetch implementation available', data: null };
+
+    try {
+        const res = await doFetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        const contentType = res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') : null;
+        const isJson = contentType ? contentType.includes('application/json') : typeof res.json === 'function';
+        let payload = null;
+        if (isJson) {
+            try {
+                payload = await res.json();
+            } catch (jsonErr) {
+                return { ok: false, error: jsonErr?.message || 'Failed to parse response body', data: null };
+            }
+        } else {
+            return { ok: false, error: 'Response was not valid JSON', data: null };
+        }
+        if (!res.ok) {
+            return { ok: false, error: (payload && payload.error) || `Request failed with status ${res.status}`, data: null };
+        }
+        if (typeof onSuccess === 'function') onSuccess();
+        // Endpoints answer the standard envelope { ok: true, data }; the created
+        // row is `data`, but tolerate a bare row from a not-yet-migrated route.
+        const hasData = payload && typeof payload === 'object' && 'data' in payload;
+        return { ok: true, error: null, data: hasData ? payload.data : payload };
+    } catch (err) {
+        return { ok: false, error: err?.message || 'Network request failed', data: null };
+    }
+}
+
 /**
  * @param {object}  props
  * @param {boolean} [props.initialLoading=true] Render seam. Effects never run
@@ -34,8 +121,14 @@ export default function App({ initialLoading = true }) {
   // routes not yet migrated still return a bare array, so accept both shapes.
   const unwrap = (res) => (res && Array.isArray(res.data) ? res.data : Array.isArray(res) ? res : []);
 
-  // Fetch all state from SQLite backend
-  const refreshData = () => {
+  // Fetch all state from SQLite backend.
+  //
+  // `preferredProjectId` is threaded through so a caller that just created a
+  // project can say which one must stay selected. The selection is applied with
+  // the functional form of setState: `refreshData` is defined with an empty
+  // dependency array and closes over `currentProjectId`, so reading that
+  // variable here would see a pre-update value.
+  const refreshData = (preferredProjectId) => {
     Promise.all([
       fetch('/api/projects').then((r) => r.json()).then(unwrap),
       fetch('/api/sprints').then((r) => r.json()).then(unwrap),
@@ -46,9 +139,7 @@ export default function App({ initialLoading = true }) {
     ])
       .then(([projData, sprintData, epicData, storyData, invData, logData]) => {
         setProjects(projData || []);
-        if (projData && projData.length > 0 && projData[0]?.id && !currentProjectId) {
-          setCurrentProjectId(projData[0].id);
-        }
+        setCurrentProjectId((prev) => resolveSelectedProjectId(projData, prev, preferredProjectId));
         setSprints(sprintData || []);
         setEpics(epicData || []);
         setStories(storyData || []);
@@ -82,54 +173,31 @@ export default function App({ initialLoading = true }) {
     }
   };
 
-  const handleCreateEpic = async (epicData) => {
-    try {
-      const res = await fetch('/api/epics', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...epicData, project_id: currentProjectId || 'proj_myvibe' }),
-      });
-      if (res.ok) {
-        refreshData();
-      }
-    } catch (err) {
-      console.error('Failed to create epic:', err);
-    }
+  // All three creation handlers share one plumbing path, so the "refresh only
+  // on success" rule is stated once and tested once. A rejected mutation logs
+  // the server's own message rather than failing silently.
+  const createEntity = async (url, payload, label) => {
+    const result = await postEntity(url, buildMutationBody(payload, currentProjectId), { onSuccess: refreshData });
+    if (!result.ok) console.error(`Failed to create ${label}:`, result.error);
+    return result;
   };
 
-  const handleCreateStory = async (storyData) => {
-    try {
-      const res = await fetch('/api/stories', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(storyData),
-      });
-      if (res.ok) {
-        refreshData();
-      }
-    } catch (err) {
-      console.error('Failed to create story:', err);
-    }
-  };
+  const handleCreateEpic = (epicData) => createEntity('/api/epics', epicData, 'epic');
 
-  const handleCreateInvariant = async (invData) => {
-    try {
-      const res = await fetch('/api/invariants', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...invData, project_id: currentProjectId || 'proj_myvibe' }),
-      });
-      if (res.ok) {
-        refreshData();
-      }
-    } catch (err) {
-      console.error('Failed to create invariant:', err);
-    }
-  };
+  const handleCreateStory = (storyData) => createEntity('/api/stories', storyData, 'story');
 
+  const handleCreateInvariant = (invData) => createEntity('/api/invariants', invData, 'invariant');
+
+  // AC #4: the freshly scaffolded project becomes the acting project, the whole
+  // dashboard is re-read from SQLite, and the view returns to the metrics
+  // surface so the new (empty) sprint is what the user lands on. The id is
+  // handed to `refreshData` as well as set directly — the fetch resolves after
+  // this handler returns, and its own fallback would otherwise re-select
+  // `projects[0]`.
   const handleProjectCreated = (newProject) => {
-    setCurrentProjectId(newProject.id);
-    refreshData();
+    const newId = newProject && typeof newProject.id === 'string' ? newProject.id : '';
+    if (newId) setCurrentProjectId(newId);
+    refreshData(newId);
     setActiveTab('overview');
   };
 
@@ -178,66 +246,77 @@ export default function App({ initialLoading = true }) {
       {/* Main Container. The landmark keeps its `main` role; the tabpanel that
           the header's `aria-controls` points at is a separate inner element,
           because `role="tabpanel"` on <main> would destroy the landmark. */}
-      <main aria-label="Dashboard workspace" className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        <div
-          id={SURFACE_PANEL_ID}
-          role="tabpanel"
-          tabIndex={-1}
-          aria-label={`${tabLabel(activeTab)} surface`}
-          className="rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-obsidian"
-        >
-        {activeTab === 'overview' && (
-          <OverviewTab
-            stories={stories}
-            epics={epics}
-            sprints={sprints}
-            invariants={invariants}
-            logs={logs}
-            onNavigateTab={setActiveTab}
-          />
-        )}
+      {(() => {
+        const resolvedActiveTab = VALID_TABS.includes(activeTab) ? activeTab : 'overview';
 
-        {activeTab === 'kanban' && (
-          <KanbanTab
-            stories={stories}
-            onUpdateStoryStatus={handleUpdateStoryStatus}
-            onNewStoryClick={() => setActiveTab('epics')}
-          />
-        )}
+        return (
+          <main aria-label="Dashboard workspace" className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+            <div
+              id={SURFACE_PANEL_ID}
+              role="tabpanel"
+              tabIndex={-1}
+              aria-label={`${tabLabel(resolvedActiveTab)} surface`}
+              className="rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-obsidian"
+            >
+            {resolvedActiveTab === 'overview' && (
+              <OverviewTab
+                stories={stories}
+                epics={epics}
+                sprints={sprints}
+                invariants={invariants}
+                logs={logs}
+                onNavigateTab={setActiveTab}
+              />
+            )}
 
-        {activeTab === 'epics' && (
-          <EpicsTab
-            epics={epics}
-            stories={stories}
-            onCreateEpic={handleCreateEpic}
-            onCreateStory={handleCreateStory}
-          />
-        )}
+            {resolvedActiveTab === 'kanban' && (
+              <KanbanTab
+                stories={stories}
+                onUpdateStoryStatus={handleUpdateStoryStatus}
+                onNewStoryClick={() => setActiveTab('epics')}
+              />
+            )}
 
-        {activeTab === 'workflows' && (
-          <WorkflowsTab currentProjectId={currentProjectId} />
-        )}
+            {resolvedActiveTab === 'epics' && (
+              <EpicsTab
+                epics={epics}
+                stories={stories}
+                onCreateEpic={handleCreateEpic}
+                onCreateStory={handleCreateStory}
+              />
+            )}
 
-        {activeTab === 'invariants' && (
-          <InvariantsTab
-            invariants={invariants}
-            onCreateInvariant={handleCreateInvariant}
-          />
-        )}
+            {resolvedActiveTab === 'workflows' && (
+              <WorkflowsTab currentProjectId={currentProjectId} />
+            )}
 
-        {activeTab === 'logs' && (
-          <PersonaLogsTab logs={logs} />
-        )}
+            {resolvedActiveTab === 'invariants' && (
+              <InvariantsTab
+                invariants={invariants}
+                onCreateInvariant={handleCreateInvariant}
+              />
+            )}
 
-        {activeTab === 'prompt' && (
-          <MasterPromptTab />
-        )}
+            {/* Both surfaces write through to the same `refreshData`: the log
+                inspector so a manual refresh reaches every sibling tab, and the
+                SQL console because a console mutation is audited (AD-6) and may
+                re-render the prompt bridge (AD-3), leaving the rest of the
+                dashboard behind the database. */}
+            {resolvedActiveTab === 'logs' && (
+              <PersonaLogsTab logs={logs} onRefreshLogs={refreshData} />
+            )}
 
-        {activeTab === 'sql' && (
-          <SqlConsoleTab />
-        )}
-        </div>
-      </main>
+            {resolvedActiveTab === 'prompt' && (
+              <MasterPromptTab />
+            )}
+
+            {resolvedActiveTab === 'sql' && (
+              <SqlConsoleTab onRefreshData={refreshData} />
+            )}
+            </div>
+          </main>
+        );
+      })()}
 
       {/* New Project Modal */}
       <NewProjectModal

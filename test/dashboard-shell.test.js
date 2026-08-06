@@ -864,7 +864,7 @@ describe('dashboard shell :: app shell', () => {
         // above; this pins that it is *derived*, not a hardcoded string that
         // happens to match on the default surface.
         const src = read(APP_SRC);
-        assert.ok(/aria-label={`\${tabLabel\(activeTab\)} surface`}/.test(src), 'the panel label must derive from the active tab');
+        assert.ok(/aria-label={`\${tabLabel\((?:activeTab|resolvedActiveTab)\)} surface`}/.test(src), 'the panel label must derive from the active tab');
         assert.ok(TABS.length === 8);
     });
 

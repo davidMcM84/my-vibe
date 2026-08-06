@@ -5,6 +5,7 @@ const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
 const db = require('./db');
 const { isDDL } = require('./prompt-generator');
+const { triggerWorkflowRun } = require('./runner');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -199,8 +200,13 @@ app.post('/api/projects', (req, res) => {
 // Full DB-Backed Project Initializer (CLI & UI)
 app.post('/api/projects/init', (req, res) => {
     try {
-        const { name, vision } = req.body;
-        if (!name) return res.status(400).json({ error: 'Project name is required' });
+        const body = req.body || {};
+        // cleanText, not a bare truthiness check: a whitespace-only name passed
+        // the old guard and scaffolded a project whose switcher entry rendered
+        // blank. The sibling POST /api/projects has always rejected it.
+        const name = cleanText(body.name);
+        if (!name) return sendErr(res, 400, 'Project name is required and must be a non-empty string');
+        const vision = typeof body.vision === 'string' && body.vision.trim() !== '' ? body.vision.trim() : null;
 
         const projId = 'proj_' + uuidv4().slice(0, 8);
         const sprintId = 'sprint_' + uuidv4().slice(0, 8);
@@ -210,7 +216,7 @@ app.post('/api/projects/init', (req, res) => {
         // default project, so derive a per-project key (same pattern as the CLI)
         const epicKey = 'EPIC-' + uuidv4().slice(0, 4).toUpperCase();
         const storyKey = 'STORY-' + uuidv4().slice(0, 4).toUpperCase();
-        const persona = resolvePersona(req.body, 'john');
+        const persona = resolvePersona(body, 'john');
 
         // AD-6: the whole scaffold — project, context, sprint, epic, story and the
         // audit record for all of it — commits or rolls back as one unit, so a
@@ -260,6 +266,7 @@ app.post('/api/projects/init', (req, res) => {
 
         const createdProject = db.prepare('SELECT * FROM projects WHERE id = ?').get(projId);
         res.status(201).json({
+            ok: true,
             project: createdProject,
             sprintId,
             epicId,
@@ -267,7 +274,7 @@ app.post('/api/projects/init', (req, res) => {
             message: `Successfully initialized ${name} with DB-backed BMAD setup!`
         });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendErr(res, 500, err.message);
     }
 });
 
@@ -640,9 +647,11 @@ app.put('/api/stories/:id', (req, res) => {
         const { id } = req.params;
         const body = req.body || {};
 
+        let previousStatus = null;
         const updatedStory = db.transaction(() => {
             const existing = db.prepare('SELECT * FROM stories WHERE id = ?').get(id);
             if (!existing) throw { status: 404, message: 'Story not found' };
+            previousStatus = existing.status;
 
             const statusResult = readStatus(body, STORY_STATUSES, 'Story', existing.status);
             if (statusResult.error) throw { status: 400, message: statusResult.error };
@@ -653,8 +662,10 @@ app.put('/api/stories/:id', (req, res) => {
                 title: existing.title,
                 user_story_text: existing.user_story_text,
                 acceptance_criteria: existing.acceptance_criteria,
+                assigned_agent: provided(body, 'assigned_agent') ? cleanText(body.assigned_agent) || 'antigravity' : (existing.assigned_agent || 'antigravity'),
+                assigned_model: provided(body, 'assigned_model') ? cleanText(body.assigned_model) || 'gemini-3.6-flash' : (existing.assigned_model || 'gemini-3.6-flash'),
             };
-            for (const key of Object.keys(fields)) {
+            for (const key of ['assigned_persona', 'title', 'user_story_text', 'acceptance_criteria']) {
                 if (!provided(body, key)) continue;
                 const value = cleanText(body[key]);
                 if (!value) throw { status: 400, message: `Story ${key} must be a non-empty string` };
@@ -662,14 +673,13 @@ app.put('/api/stories/:id', (req, res) => {
             }
 
             const projectId = storyProjectId(existing);
-            // The story's own owner acts on it unless the caller names someone else
             const persona = resolvePersona(body, fields.assigned_persona || 'amelia');
 
             db.prepare(`
                 UPDATE stories
-                SET status = ?, assigned_persona = ?, title = ?, user_story_text = ?, acceptance_criteria = ?, updated_at = CURRENT_TIMESTAMP
+                SET status = ?, assigned_persona = ?, title = ?, user_story_text = ?, acceptance_criteria = ?, assigned_agent = ?, assigned_model = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
-            `).run(status, fields.assigned_persona, fields.title, fields.user_story_text, fields.acceptance_criteria, id);
+            `).run(status, fields.assigned_persona, fields.title, fields.user_story_text, fields.acceptance_criteria, fields.assigned_agent, fields.assigned_model, id);
 
             const changes = [];
             if (status !== existing.status) changes.push(`status to '${status}'`);
@@ -684,9 +694,105 @@ app.put('/api/stories/:id', (req, res) => {
             return db.prepare('SELECT * FROM stories WHERE id = ?').get(id);
         })();
 
+        // Check if status changed and if automated workflow trigger is configured
+        if (previousStatus !== updatedStory.status) {
+            const projectId = storyProjectId(updatedStory);
+            const cfg = db.prepare('SELECT * FROM workflow_configs WHERE project_id = ? AND stage = ? AND auto_trigger = 1').get(projectId, updatedStory.status);
+            if (cfg) {
+                triggerWorkflowRun({
+                    projectId,
+                    storyId: updatedStory.id,
+                    workflowName: cfg.workflow_name,
+                    runnerAgent: updatedStory.assigned_agent || cfg.runner_agent || 'antigravity',
+                    runnerModel: updatedStory.assigned_model || cfg.runner_model || 'gemini-3.6-flash',
+                }).catch((e) => console.error('Failed auto-trigger workflow run:', e.message));
+            }
+        }
+
         sendOk(res, updatedStory);
     } catch (err) {
         if (err && err.status) return sendErr(res, err.status, err.message);
+        sendErr(res, 500, err.message);
+    }
+});
+
+// --- WORKFLOW CONFIGS & EXECUTION RUNS ENDPOINTS ---
+app.get('/api/workflow-configs', (req, res) => {
+    try {
+        const rawProj = Array.isArray(req.query.project_id) ? req.query.project_id[0] : req.query.project_id;
+        const projectId = cleanText(rawProj) || 'proj_myvibe';
+        const configs = db.prepare('SELECT * FROM workflow_configs WHERE project_id = ?').all(projectId);
+        sendOk(res, configs);
+    } catch (err) {
+        sendErr(res, 500, err.message);
+    }
+});
+
+app.put('/api/workflow-configs', (req, res) => {
+    try {
+        const body = req.body || {};
+        const projectId = cleanText(body.project_id) || 'proj_myvibe';
+        const stage = cleanText(body.stage);
+        const workflow_name = cleanText(body.workflow_name);
+        const runner_agent = cleanText(body.runner_agent) || 'antigravity';
+        const runner_model = cleanText(body.runner_model) || 'gemini-3.6-flash';
+        const auto_trigger = body.auto_trigger === false || body.auto_trigger === 0 ? 0 : 1;
+
+        if (!stage || !workflow_name) {
+            return sendErr(res, 400, 'stage and workflow_name are required non-empty strings');
+        }
+
+        const id = 'cfg_' + uuidv4().slice(0, 8);
+        db.prepare(`
+            INSERT INTO workflow_configs (id, project_id, stage, workflow_name, runner_agent, runner_model, auto_trigger)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(project_id, stage) DO UPDATE SET
+                workflow_name = excluded.workflow_name,
+                runner_agent = excluded.runner_agent,
+                runner_model = excluded.runner_model,
+                auto_trigger = excluded.auto_trigger,
+                updated_at = CURRENT_TIMESTAMP
+        `).run(id, projectId, stage.toUpperCase(), workflow_name, runner_agent, runner_model, auto_trigger);
+
+        const updated = db.prepare('SELECT * FROM workflow_configs WHERE project_id = ? AND stage = ?').get(projectId, stage.toUpperCase());
+        sendOk(res, updated);
+    } catch (err) {
+        sendErr(res, 500, err.message);
+    }
+});
+
+app.post('/api/stories/:id/run-workflow', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const body = req.body || {};
+        const story = db.prepare('SELECT * FROM stories WHERE id = ?').get(id);
+        if (!story) return sendErr(res, 404, 'Story not found');
+
+        const workflowName = cleanText(body.workflow_name) || 'bmad-dev-story';
+        const runnerAgent = cleanText(body.runner_agent) || story.assigned_agent || 'antigravity';
+        const runnerModel = cleanText(body.runner_model) || story.assigned_model || 'gemini-3.6-flash';
+        const projectId = storyProjectId(story);
+
+        const run = await triggerWorkflowRun({
+            projectId,
+            storyId: id,
+            workflowName,
+            runnerAgent,
+            runnerModel,
+        });
+
+        sendOk(res, run, 201);
+    } catch (err) {
+        sendErr(res, 500, err.message);
+    }
+});
+
+app.get('/api/stories/:id/workflow-runs', (req, res) => {
+    try {
+        const { id } = req.params;
+        const runs = db.prepare('SELECT * FROM workflow_runs WHERE story_id = ? ORDER BY created_at DESC LIMIT 20').all(id);
+        sendOk(res, runs);
+    } catch (err) {
         sendErr(res, 500, err.message);
     }
 });
@@ -970,11 +1076,13 @@ function executeSql(req, res) {
     try {
         const statement = db.prepare(sql);
 
+        // Strip SQL comments to accurately detect mutation & CTE keywords
+        const cleanSql = sql.replace(/--.*$|\/\*[\s\S]*?\*\//gm, '').trim();
         // better-sqlite3 flags statements that yield rows (SELECT / PRAGMA /
-        // WITH / EXPLAIN) as readers. Checking that the query does not start with
-        // a mutation keyword keeps `INSERT ... RETURNING` in the mutation branch
+        // WITH / EXPLAIN) as readers. Checking for mutation keywords keeps
+        // `INSERT ... RETURNING` and CTE mutations in the mutation branch
         // so audit logging and DDL regeneration are properly triggered.
-        const isMutation = /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql);
+        const isMutation = /(?:^|\b)(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(cleanSql);
         const started = performance.now();
         if (statement.reader && !isMutation) {
             const rows = statement.all();
@@ -989,7 +1097,7 @@ function executeSql(req, res) {
         // in either can never leave an unaudited mutation or an orphaned log row
         const persona = resolvePersona(body, 'sql_console');
         const runWithAudit = () => {
-            const projectId = consoleProjectId();
+            const projectId = cleanText(body.project_id) || consoleProjectId();
             const result = statement.run();
             if (projectId) {
                 auditLog(projectId, persona, 'MUTATION',
@@ -1071,17 +1179,20 @@ app.get('/api/skills/:skillName/prompt', (req, res) => {
 
         if (!skill) return res.status(404).json({ error: `Skill '${skillName}' not found in database` });
 
-        // Resolve Active DB Context
+        // Resolve Active DB Context.
+        // Single quotes are load-bearing: better-sqlite3 compiles SQLite with
+        // SQLITE_DQS=0, so a double-quoted "COMPLETED" is parsed as an
+        // identifier and the whole resolver throws `no such column`.
         const sysContext = db.prepare('SELECT * FROM system_context WHERE project_id = ?').all(projectId);
-        const epics = db.prepare('SELECT * FROM epics WHERE project_id = ? AND status != "COMPLETED"').all(projectId);
-        const stories = db.prepare('SELECT * FROM stories WHERE project_id = ? AND status IN ("IN_PROGRESS", "BACKLOG")').all(projectId);
+        const epics = db.prepare("SELECT * FROM epics WHERE project_id = ? AND status != 'COMPLETED'").all(projectId);
+        const stories = db.prepare("SELECT * FROM stories WHERE project_id = ? AND status IN ('IN_PROGRESS', 'BACKLOG')").all(projectId);
         const invariants = db.prepare('SELECT * FROM architecture_invariants WHERE project_id = ?').all(projectId);
         const prdDocs = db.prepare('SELECT * FROM prd_documents WHERE project_id = ?').all(projectId);
 
         // Assemble prompt
         const assembledPrompt = `
 ================================================================================
-MYVIBE DATABASE-BACKED WORKFLOW: /${skill.skillName}
+MYVIBE DATABASE-BACKED WORKFLOW: /${skill.skill_name}
 ================================================================================
 PERSONA: ${skill.persona_name ? skill.persona_name.toUpperCase() : 'BMAD WORKFLOW'}
 ROLE: ${skill.role || 'N/A'}
@@ -1128,7 +1239,14 @@ app.use((err, req, res, next) => {
 });
 
 // Single-Instance Lockfile Enforcement
-const pidPath = path.join(__dirname, '..', '.vibe', 'server.pid');
+//
+// Resolved from process.cwd(), the same root `server/db.js` resolves
+// `.vibe/project.db` from (AD-1). Resolving it from __dirname instead would tie
+// the lock to the installed package rather than to the project being served, so
+// a server booted in one project directory would stamp — and clobber — the
+// lockfile of an unrelated one that happens to share the installation.
+const vibeDir = path.join(process.cwd(), '.vibe');
+const pidPath = path.join(vibeDir, 'server.pid');
 
 function cleanupPidFile() {
     try {
@@ -1144,7 +1262,6 @@ function cleanupPidFile() {
 const server = app.listen(PORT, () => {
     // Write PID lockfile
     try {
-        const vibeDir = path.join(__dirname, '..', '.vibe');
         if (!fs.existsSync(vibeDir)) fs.mkdirSync(vibeDir, { recursive: true });
         fs.writeFileSync(pidPath, String(process.pid), 'utf-8');
     } catch (e) {

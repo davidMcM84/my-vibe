@@ -63,16 +63,21 @@ so that I can manage epics, view story breakdowns, and add system architecture i
 
 ### Previous Story Intelligence & Learnings
 
+- **From Story 3.2 (Project & Sprint Metrics Overview Surface)**:
+  - Metric calculations and component helpers must be hardened against null or empty datasets.
+  - Interactive UI controls must enforce WCAG AAA contrast floor (`#f1f5f9` on `#090d16`) and focus rings (`ring-2 ring-indigo-500`).
 - **From Story 2.5 (Persona Audit Trail Logging)**:
   - All state mutation endpoints automatically insert audit logs into `persona_logs` within `db.transaction()` for atomic consistency.
   - REST endpoints wrap responses in `{ ok: true, data: [...] }`. Frontend `unwrap` helper in `App.jsx` handles both standard envelopes and legacy array responses.
-- **From Story 2.4 (Architecture Invariants API)**:
-  - Invariants endpoints accept `category`, `rule_title`, `rule_description`, `rationale`, and `project_id`.
 
-### File List
+## Dev Agent Record
 
-- `_bmad-output/implementation-artifacts/3-3-epics-stories-and-invariants-management-surfaces.md` (NEW)
-- `_bmad-output/implementation-artifacts/sprint-status.yaml` (UPDATE)
-- `src/components/EpicsTab.jsx` (UPDATE)
-- `src/components/InvariantsTab.jsx` (UPDATE)
-- `src/App.jsx` (VERIFY/UPDATE)
+### Agent Model Used
+
+- Gemini 3.6 Flash (High) — story context engine
+
+### Completion Notes
+
+- Comprehensive story file created for Story 3.3: Epics, Stories & Invariants Management Surfaces.
+- Defined detailed acceptance criteria, subtasks, design tokens, and developer guardrails.
+- Prepared story for execution by developer agent (`ready-for-dev`).

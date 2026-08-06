@@ -158,6 +158,35 @@ function initDb() {
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS workflow_configs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            workflow_name TEXT NOT NULL,
+            runner_agent TEXT DEFAULT 'antigravity',
+            runner_model TEXT DEFAULT 'gemini-3.6-flash',
+            auto_trigger INTEGER DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            UNIQUE(project_id, stage)
+        );
+
+        CREATE TABLE IF NOT EXISTS workflow_runs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            story_id TEXT NOT NULL,
+            workflow_name TEXT NOT NULL,
+            runner_agent TEXT NOT NULL,
+            runner_model TEXT NOT NULL,
+            status TEXT DEFAULT 'PENDING',
+            logs TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY (story_id) REFERENCES stories(id) ON DELETE CASCADE
+        );
     `);
 
     // Dynamic Schema Migrations for Existing Databases
@@ -166,6 +195,14 @@ function initDb() {
     if (!hasProjectId) {
         db.exec("ALTER TABLE stories ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE CASCADE");
         db.exec("UPDATE stories SET project_id = (SELECT project_id FROM epics WHERE epics.id = stories.epic_id)");
+    }
+    const hasAssignedAgent = storiesColumns.some(c => c.name === 'assigned_agent');
+    if (!hasAssignedAgent) {
+        db.exec("ALTER TABLE stories ADD COLUMN assigned_agent TEXT DEFAULT 'antigravity'");
+    }
+    const hasAssignedModel = storiesColumns.some(c => c.name === 'assigned_model');
+    if (!hasAssignedModel) {
+        db.exec("ALTER TABLE stories ADD COLUMN assigned_model TEXT DEFAULT 'gemini-3.6-flash'");
     }
 
     // Compound Multi-Tenant Indexes for Fast, Isolated Querying
@@ -177,6 +214,7 @@ function initDb() {
         CREATE INDEX IF NOT EXISTS idx_prd_docs_project ON prd_documents(project_id, doc_type);
         CREATE INDEX IF NOT EXISTS idx_skill_defs ON skill_definitions(skill_name, project_id);
         CREATE INDEX IF NOT EXISTS idx_headers_project ON headers(project_id, header_key);
+        CREATE INDEX IF NOT EXISTS idx_workflow_runs_story ON workflow_runs(story_id, created_at);
         CREATE UNIQUE INDEX IF NOT EXISTS uq_sys_context ON system_context(project_id, context_key);
     `);
 
@@ -184,6 +222,14 @@ function initDb() {
     const projectCount = db.prepare('SELECT COUNT(*) as count FROM projects').get().count;
     if (projectCount === 0) {
         seedSampleData();
+    }
+
+    // Databases that predate workflow_configs get the same defaults a brand new
+    // project does — seedSampleData() and this top-up branch both read
+    // DEFAULT_WORKFLOW_CONFIGS so the runner never depends on which path ran.
+    const cfgCount = db.prepare('SELECT COUNT(*) as count FROM workflow_configs').get().count;
+    if (cfgCount === 0) {
+        seedWorkflowConfigs();
     }
 
     // AD-3: regenerate the master prompt bridge whenever the schema is
@@ -201,6 +247,28 @@ function regeneratePromptBridge(targetDb = db, outputPath = undefined) {
     } catch (err) {
         console.error("⚠️ Warning: Failed to write MYVIBE.md master prompt bridge:", err.message);
         return null;
+    }
+}
+
+// STORY-301: the Kanban column → BMAD workflow map a new project starts with.
+// Single source of truth for both seeding paths in initDb(); the runner defaults
+// match the /api/workflow-configs PUT defaults so a config written through the
+// API and one written by the scaffolder describe the same execution.
+const DEFAULT_WORKFLOW_CONFIGS = [
+    { id: 'cfg_1', stage: 'BACKLOG', workflow_name: 'bmad-create-story' },
+    { id: 'cfg_2', stage: 'IN_PROGRESS', workflow_name: 'bmad-dev-story' },
+    { id: 'cfg_3', stage: 'IN_REVIEW', workflow_name: 'bmad-code-review' },
+];
+const DEFAULT_RUNNER_AGENT = 'antigravity';
+const DEFAULT_RUNNER_MODEL = 'gemini-3.6-flash';
+
+function seedWorkflowConfigs(projectId = 'proj_myvibe') {
+    const insert = db.prepare(`
+        INSERT INTO workflow_configs (id, project_id, stage, workflow_name, runner_agent, runner_model, auto_trigger)
+        VALUES (?, ?, ?, ?, ?, ?, 1)
+    `);
+    for (const cfg of DEFAULT_WORKFLOW_CONFIGS) {
+        insert.run(cfg.id, projectId, cfg.stage, cfg.workflow_name, DEFAULT_RUNNER_AGENT, DEFAULT_RUNNER_MODEL);
     }
 }
 
@@ -277,6 +345,9 @@ function seedSampleData() {
         VALUES 
         ('header_1', 'proj_myvibe', 'main_header', 'MyVibe Framework', 'Local SQL-Backed BMAD Vibe-Coding Framework & Visual Dashboard', '/logo.svg', '["overview","kanban","epics","workflows","invariants","logs","prompt","sql"]')
     `).run();
+
+    // Seed Default Workflow Configurations (Vibe Kanban + BMAD Loop Integration)
+    seedWorkflowConfigs();
 }
 
 initDb();

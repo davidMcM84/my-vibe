@@ -65,6 +65,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
   summary: `handleProjectCreated` sets the new project id and then calls `refreshData`, whose stale closure re-selects `projects[0]`, clobbering the selection.
   evidence: `refreshData` is defined with an empty dependency array and closes over `currentProjectId`, so its `!currentProjectId` guard still sees the pre-update value. Pre-existing data-flow from Story 2.x; this story did not alter the fetch layer.
+  - **Resolved by Story 3.6 (2026-08-06):** the selection rule is now the pure, exported `resolveSelectedProjectId(projects, currentId, preferredId)`, applied through the functional form of `setState` so no stale value is read, and `refreshData(preferredProjectId)` is told which project to keep selected. AC #4 depended on this working. Enforced by `test/project-scaffolding-ui.test.js`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
   summary: No error state exists when any of the six startup fetches fails -- the dashboard renders fully empty with nothing announced.
@@ -73,6 +74,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
   summary: The project `<select>` desyncs when `currentProjectId` names a project absent from `projects` (deleted or filtered).
   evidence: `value={currentProjectId || projects[0]?.id}` renders the first option while state still holds the missing id, and React warns about an unmatched controlled value. Pre-existing selector logic.
+  - **Resolved by Story 3.6 (2026-08-06):** `resolveSelectedProjectId` repairs a dangling selection on every refresh — an id naming no project in the list falls back to the first project, so state and the rendered option can no longer disagree. The `Header` expression itself is unchanged; the state feeding it is now always a real id (or `''` when there are no projects).
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
   summary: The `role="status"` loading region announces neither start nor completion, because live regions announce changes and this one mounts with its text then unmounts.
@@ -85,3 +87,132 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-3-1-react-19-dashboard-shell-obsidian-dark-theme-and-navigation-header.md`
   summary: The installed dependency tree does not satisfy `package.json`, and the new test suite's runtime path depends on the installed version.
   evidence: `npm ls` reports `vite@8.2.0 invalid: "^6.1.0"` and `@vitejs/plugin-react@6.0.5 invalid: "^4.3.4"`. `test/dashboard-shell.test.js` renders components through `vite.runnerImport`, which is newer and less stable on Vite 6, so a clean `npm ci` could behave differently from this working tree.
+
+## Deferred from: development of 3-2-project-and-sprint-metrics-overview-surface.md (2026-08-05)
+
+- source_spec: `_bmad-output/implementation-artifacts/3-2-project-and-sprint-metrics-overview-surface.md`
+  summary: The REST test suites derive their listen port from `process.pid % N` over overlapping ranges, so concurrently executed test files can collide on a port and have their tests cancelled rather than failed.
+  evidence: `test/api-regeneration.test.js:52` uses `3800 + (process.pid % 150)` while `test/persona-logs-api.test.js:10` uses `3800 + (process.pid % 90)` and `test/entity-apis.test.js:10` uses `3600 + (process.pid % 90)`. `node --test test/*.test.js` runs files concurrently. One run during Story 3.2 reported `pass 196 / fail 0 / cancelled 19`; six subsequent runs were clean at 215/215. Pre-existing harness design predating this story — the two component suites spawn no server. An ephemeral port (`listen(0)`) read back from the server would remove the collision entirely.
+
+## Deferred from: code review of story-3.1 (2026-08-05)
+- Sub-AAA text contrast retained in non-shell surface components (`OverviewTab`, `KanbanTab`, etc.) — pre-existing out of scope for Story 3.1 (`src/components/*`)
+  - **Partially resolved by Story 3.2 (2026-08-05):** `OverviewTab.jsx` is now token-clean — every `text-*` utility clears 7:1 on `#090d16`, the `bg-slate-950` panels were migrated to `bg-obsidian`, and opacity-dimmed colour tokens were removed. Enforced by `test/overview-tab.test.js`. `KanbanTab`, `EpicsTab`, `WorkflowsTab`, `InvariantsTab`, `PersonaLogsTab`, `MasterPromptTab`, `SqlConsoleTab` and `NewProjectModal` are still outstanding — Stories 3.3-3.6 own them.
+  - **Further resolved by Story 3.3 (2026-08-05):** `EpicsTab.jsx`, `InvariantsTab.jsx` and the new `Modal.jsx` are token-clean — `text-slate-500` and `text-indigo-400` are gone, no `bg-slate-950` panels or raw hex remain, and no colour token is dimmed by an opacity modifier. Enforced by `test/epics-invariants-ui.test.js`. `KanbanTab`, `WorkflowsTab`, `PersonaLogsTab`, `MasterPromptTab`, `SqlConsoleTab` and `NewProjectModal` are still outstanding — Stories 3.4-3.6 own them.
+  - **Further resolved by Story 3.4 (2026-08-06):** `WorkflowsTab.jsx` and `MasterPromptTab.jsx` are token-clean, enforced by `test/workflows-prompt-surfaces.test.js`. `KanbanTab`, `PersonaLogsTab`, `SqlConsoleTab` and `NewProjectModal` are still outstanding — Stories 3.5-3.6 own them.
+- Focus ring override by pre-existing surface component utility classes (`src/components/*`) — pre-existing surface component styling (`src/components/*`)
+  - **Partially resolved by Story 3.2 (2026-08-05):** `OverviewTab.jsx` has no `focus:outline-none`; its three tab shortcuts draw `focus-visible:ring-2 ring-indigo-500` with an obsidian offset. The seventeen overrides in the other eight components remain.
+  - **Further resolved by Story 3.3 (2026-08-05):** the 11 overrides in `EpicsTab.jsx` (7x) and `InvariantsTab.jsx` (4x) are gone. Every button, input, textarea and select on both surfaces — and inside all three dialogs — draws the shared `FOCUS_RING` from `Modal.jsx` (`focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500` with an obsidian offset), enumerated by `test/epics-invariants-ui.test.js`. The remaining 6 overrides live in `NewProjectModal` (2x), `KanbanTab`, `PersonaLogsTab`, `WorkflowsTab` and `SqlConsoleTab`.
+
+## Deferred from: code review of story-3.2 (2026-08-05)
+- Sort persona logs array before slicing top 6 activity feed items (`src/components/OverviewTab.jsx:486`) — pre-existing activity feed payload processing.
+- Deduplicate `VALID_TABS` array between `App.jsx` and `Header.jsx` (`src/App.jsx:15`) — pre-existing navigation tab validation pattern.
+
+
+
+## Deferred from: development of 3-3-epics-stories-and-invariants-management-surfaces.md (2026-08-05)
+
+- source_spec: `_bmad-output/implementation-artifacts/3-3-epics-stories-and-invariants-management-surfaces.md`
+  summary: `POST /api/stories` ignores the `project_id` that `App.jsx` now sends with every creation payload; a story's project is derived solely from its parent epic.
+  evidence: Subtask 3.1 contracts "sending HTTP POST requests to /api/epics, /api/stories, /api/invariants with current project_id", so `buildMutationBody` attaches it uniformly. `server/index.js:556` never reads `body.project_id` for stories -- it resolves the project from the epic row inside the transaction. The field is therefore inert rather than wrong, but it implies a cross-project capability the endpoint does not offer. Either the endpoint should validate it or the client should stop sending it; both are API-shape decisions beyond this story.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-3-epics-stories-and-invariants-management-surfaces.md`
+  summary: A rejected creation is logged to the console but never surfaced in the UI -- the modal simply stays open with no message.
+  evidence: `postEntity` returns `{ ok:false, error }` and `createEntity` logs it, but the dialogs close on client-side validation success and the surfaces render no server-error region. A 400 from a server-side guard the client does not mirror (a duplicate key, a missing project) is therefore invisible. This is the same gap deferred from Story 3.1 for the six startup fetches; a shared error-surface pattern should resolve both at once.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-3-epics-stories-and-invariants-management-surfaces.md`
+  summary: The epic modal enforces a non-empty Summary that the REST endpoint accepts as null, so the client is deliberately stricter than the API.
+  evidence: AC #5 names "Title, Summary/Description" as the enforced non-empty fields, and `validateEpicForm` implements that literally. `POST /api/epics` stores `summary` as nullable. An epic legitimately created without a summary through the MCP tool server or the CLI is unaffected, but the dashboard cannot create one.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-3-epics-stories-and-invariants-management-surfaces.md`
+  summary: `NewProjectModal.jsx` still hand-rolls its own overlay and is not built on the new accessible `Modal.jsx`.
+  evidence: It has no `role="dialog"`, no `aria-modal`, no Escape handler and no focus trap, and it retains 2 of the remaining `focus:outline-none` overrides. Story 3.6 owns that surface, so converting it here would have reached outside this story's scope.
+  - **Resolved by Story 3.6 (2026-08-06):** the conversion is done. `NewProjectModal` now renders through `Modal`, inheriting `role="dialog"`, `aria-modal`, `aria-labelledby`, the Escape handler, the Tab focus trap, backdrop dismissal, focus return to the opener, the `noValidate` form and the `role="alert"` field errors. `Modal` gained two backward-compatible props (`submitIcon`, `submitDisabled`) to carry the Sparkles glyph and the `Initializing...` lock.
+
+## Deferred from: code review of 3-3-epics-stories-and-invariants-management-surfaces.md (2026-08-05)
+- Test Suite Omits Direct SQLite Database Integration / Endpoint Persistence Tests (`test/epics-invariants-ui.test.js:4-8`) — deferred, pre-existing zero-dependency UI component test architecture pattern matching `test/dashboard-shell.test.js`.
+  - **Resolved for Story 3.4 (2026-08-06):** `test/workflows-prompt-surfaces.test.js` pairs the component harness with a live Express + SQLite integration block, so this story's endpoints are exercised over real HTTP rather than only through injected fetch doubles.
+
+## Deferred from: development of 3-4-bmad-workflows-runner-and-master-prompt-inspector-surfaces.md (2026-08-06)
+
+- source_spec: `_bmad-output/implementation-artifacts/3-4-bmad-workflows-runner-and-master-prompt-inspector-surfaces.md`
+  summary: `skill_definitions` carries a sixth persona, `sally`, that AC #1 does not name, so her workflow has no dedicated filter chip.
+  evidence: The live `.vibe/project.db` holds 49 skills across six personas — `amelia`, `john`, `mary`, `paige`, `winston` and `sally` (`bmad-agent-ux-designer`), plus 43 with `persona_name IS NULL`. AC #1 enumerates exactly five handles, so `PERSONA_FILTERS` implements that literally. `sally`'s workflow stays reachable through the `All` chip and the search box, but not through a chip of her own. Either the AC should gain the sixth persona or the chips should be derived from `SELECT DISTINCT persona_name` — both are contract decisions beyond this story.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-4-bmad-workflows-runner-and-master-prompt-inspector-surfaces.md`
+  summary: 43 of the 49 workflows have no `persona_name`, so five of the six filter chips match exactly one workflow each.
+  evidence: `scripts/migrate-bmad-to-sqlite.js` only assigns a persona to the six `bmad-agent-*` skills; every other ingested skill lands with `persona_name IS NULL`. The persona filter therefore partitions 6 of 49 rows, which is a data-completeness gap in the migration rather than a defect in the surface. Backfilling the column would make the chips meaningfully selective.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-4-bmad-workflows-runner-and-master-prompt-inspector-surfaces.md`
+  summary: The simulated "Run Workflow" action was removed rather than implemented, so no surface can execute a workflow against the database.
+  evidence: The previous `WorkflowsTab.handleRunWorkflow` used a `setTimeout` to fabricate a `SUCCESS` log claiming the workflow "executed successfully against SQLite" with a random `log_` id; nothing ran and nothing reached `persona_logs`. No AC in Story 3.4 contracts execution, so it was replaced with the honest "Copy Directive" action. Real execution would need a backend runner endpoint and an audit write — an architecture decision, not a UI one.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-4-bmad-workflows-runner-and-master-prompt-inspector-surfaces.md`
+  summary: `GET /api/skills` and `GET /api/skills/:skillName/prompt` still answer bare JSON rather than the `{ ok, data }` envelope the entity routes use.
+  evidence: `server/index.js:1037` and `:1104` call `res.json(rows)` / `res.json({ skill, … })` directly, and errors answer `{ error }` rather than `{ ok: false, error }`. `loadSkills()` accepts both shapes so the surface is unaffected, but the inconsistency is the same envelope deviation already deferred from Story 2.3. Migrating these two routes is an API-shape decision touching every existing caller.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-4-bmad-workflows-runner-and-master-prompt-inspector-surfaces.md`
+  summary: `GET /api/myvibe-md` rewrites `MYVIBE.md` on every request, so merely opening the prompt tab mutates a tracked file in the working tree.
+  evidence: AD-3 requires the regeneration, and the endpoint honours it (`server/index.js:935`), but the file is committed to git rather than ignored — `git status` shows `M MYVIBE.md` after any visit to the tab. Serving the regenerated content without writing it to disk, or ignoring the generated file, would resolve it; both change the AD-3 contract.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-4-bmad-workflows-runner-and-master-prompt-inspector-surfaces.md`
+  summary: The `WorkflowsTab` `focus:outline-none` override is cleared, leaving 5 occurrences across 4 components.
+  evidence: `WorkflowsTab.jsx` and `MasterPromptTab.jsx` are now token-clean and draw the shared `FOCUS_RING` from `Modal.jsx` on every control, enforced by `test/workflows-prompt-surfaces.test.js`. Verified remaining: `NewProjectModal.jsx` (2), `KanbanTab.jsx` (1), `PersonaLogsTab.jsx` (1), `SqlConsoleTab.jsx` (1). The same four files still carry all remaining `bg-slate-950` / `text-slate-500` / `text-indigo-400` occurrences. Stories 3.5 and 3.6 own those surfaces.
+  - **Further resolved by Story 3.5 (2026-08-06):** `PersonaLogsTab.jsx` and `SqlConsoleTab.jsx` are token-clean and draw the shared `FOCUS_RING` on every control, enforced by `test/logs-sql-surfaces.test.js`. Verified remaining: `NewProjectModal.jsx` (2) and `KanbanTab.jsx` (1) `focus:outline-none` overrides, and the same two files carry the last `bg-slate-950` / `text-slate-500` / `text-indigo-400` occurrences. Story 3.6 owns `NewProjectModal`; `KanbanTab` is owned by Epic 4.
+  - **Further resolved by Story 3.6 (2026-08-06):** `NewProjectModal.jsx` was rebuilt on the shared `Modal`, so its 2 focus-outline overrides are gone and every control draws the shared indigo ring. It is token-clean: no `bg-slate-950` panel, no raw hex, no opacity-dimmed colour token, and every `text-*` utility clears 7:1 on `#090d16`. Enforced by `test/project-scaffolding-ui.test.js`. `KanbanTab.jsx` (1 override, and the last two-tone panels) is all that remains — Epic 4 owns it.
+
+## Deferred from: development of 3-5-real-time-persona-log-inspector-and-interactive-sql-console-surfaces.md (2026-08-06)
+
+- source_spec: `_bmad-output/implementation-artifacts/3-5-real-time-persona-log-inspector-and-interactive-sql-console-surfaces.md`
+  summary: The persona filter chips and the `PERSONA_BADGES` map are a hardcoded list of six handles, so a seventh agent writing to `persona_logs` gets a generic fallback badge and no filter option.
+  evidence: AC #1 and AC #2 enumerate exactly `@mary`, `@winston`, `@amelia`, `@john`, `@paige` and `@sql_console`, so `PERSONA_BADGES` implements that literally. `resolvePersona` degrades unmapped agents to `@<handle>` with the role "AI Agent" rather than printing `@undefined`, and the search box still finds their entries, but they are unreachable through the dropdown. This is the same contract gap already deferred from Story 3.4 for `sally` (`bmad-agent-ux-designer`). Deriving the options from `SELECT DISTINCT persona_name FROM persona_logs` would close both at once — a contract decision, not a UI one.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-5-real-time-persona-log-inspector-and-interactive-sql-console-surfaces.md`
+  summary: The log inspector paginates nothing — it renders whatever `App` loaded, and `App` never asks for more than the server's default 50 rows.
+  evidence: `GET /api/persona-logs` answers `PERSONA_LOG_PAGE_SIZE = 50` unless `?limit=` is supplied, and `App.refreshData` supplies nothing, so the "complete historical log" the surface advertises is the newest 50 entries. The surface's own refresh can request more (`loadLogs({ limit })`) but no control exposes it, and `PERSONA_LOG_MAX_LIMIT = 500` caps it regardless. No AC contracts pagination; a "Load more" control plus an offset parameter on the endpoint would be the real fix.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-5-real-time-persona-log-inspector-and-interactive-sql-console-surfaces.md`
+  summary: `PersonaLogsTab` keeps a local copy of the trail that a `logs` prop change resets, so a self-refresh and an `App`-level refresh race.
+  evidence: AC #3 asks the surface to re-read `/api/persona-logs` itself *and* Subtask 3.1 wires `onRefreshLogs={refreshData}`, which are two sources for one list. The component holds `fetched` as an override and clears it in an effect keyed on the `logs` prop; whichever request lands last wins. Both carry fresh data so the visible outcome is correct either way, but the double fetch is redundant — one refresh issues two reads of the same endpoint. Lifting the trail entirely into `App` (and passing a loading flag down) would remove the duplication.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-5-real-time-persona-log-inspector-and-interactive-sql-console-surfaces.md`
+  summary: A console mutation refreshes the sibling tabs but not the console's own view of the audit trail, and the SQL console remains unauthenticated.
+  evidence: `shouldRefreshSiblings` fires `onRefreshData()` after a mutation, which refetches `/api/persona-logs` into `App` state — so the logs tab is current when next opened. Nothing re-runs the *console's* last SELECT, so a developer who mutates and then re-reads must press Run again. Separately, `POST /api/sql/execute` still accepts arbitrary SQL with no authentication; that is the pre-existing backend finding already deferred from Stories 2.1 and 2.4, and this story widened its UI surface without widening its exposure.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-5-real-time-persona-log-inspector-and-interactive-sql-console-surfaces.md`
+  summary: The single-instance lockfile now resolves from `process.cwd()`, which changes `myvibe` CLI behaviour for anyone who ran the server from outside the project root.
+  evidence: `server/index.js` and `scripts/clean-ports.js` previously resolved `.vibe/server.pid` from `__dirname/..`, so the lock was global to the installed package while `server/db.js:8` resolved `.vibe/project.db` from `process.cwd()` (AD-1). The fix aligns them, which is what made this story's REST block able to boot an isolated server at all — but a user who ran `node server/index.js` from a subdirectory previously locked the package root and now locks that subdirectory. `npm run dev`, `npm run predev` and every test suite run from the project root, so no supported path changes. A `MYVIBE_HOME` override, or resolving upward to the nearest `.vibe/`, would make the intent explicit.
+
+## Deferred from: development of 3-6-project-scaffolding-modal-surface.md (2026-08-06)
+
+- source_spec: `_bmad-output/implementation-artifacts/3-6-project-scaffolding-modal-surface.md`
+  summary: `POST /api/projects/init` still answers a bare `{ project, sprintId, epicId, storyId, message }` success body rather than the `{ ok, data }` envelope AD-2 contracts.
+  evidence: The error path was migrated to `sendErr` this story, so a rejection now answers `{ ok: false, error }`. The 201 could not follow: AC #4 contracts `onProjectCreated(data.project)` and `test/persona-logs-api.test.js:220` reads `initRes.body.project.id`, so changing the success shape breaks a passing suite and the story's own acceptance criterion at once. `extractCreatedProject` already accepts both shapes, so the client is ready whenever the route migrates. This is the same envelope deviation deferred from Stories 2.3 and 3.4 — migrating all of them together is the real fix.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-6-project-scaffolding-modal-surface.md`
+  summary: `NewProjectModal` gained four render seams (`initialValues`, `initialErrors`, `initialError`, `initialSubmitting`) that exist only so the zero-dependency suite can reach the error and loading states.
+  evidence: Effects and events never run under `renderToStaticMarkup`, so without them the inline field error, the server-error live region and the `Initializing...` lock are unreachable without adding jsdom or testing-library — which the harness forbids. All four default to the pristine state and `App.jsx` passes none of them, so browser behaviour is unchanged, but it is test-shaped API on a production component. This is the same trade-off already recorded for `App.initialLoading` (Story 3.1) and `EpicsTab.initialModal` (Story 3.3); extracting a presentational inner component would remove all three at once.
+
+- source_spec: `_bmad-output/implementation-artifacts/3-6-project-scaffolding-modal-surface.md`
+  summary: Nothing stops a user from scaffolding several identically named projects, and the switcher renders them indistinguishably.
+  evidence: `projects.name` carries no UNIQUE constraint and neither `POST /api/projects` nor `POST /api/projects/init` checks for a collision, so two "My App" projects differ only by an opaque `proj_xxxxxxxx` id that the header `<select>` never shows. AC #5 names Project Name as the only validated field and says nothing about uniqueness, so enforcing it here would have exceeded the story. Either a UNIQUE index plus a 409, or a disambiguating suffix in the switcher, would resolve it — both are contract decisions.
+
+## Deferred from: code review of story-3.5 (2026-08-06)
+- Silent transaction failure for PRAGMA statements inside transactions (`server/index.js:1000`) — pre-existing SQLite transaction execution behavior.
+- Silent permission failure in `scripts/clean-ports.js` Windows taskkill execution (`scripts/clean-ports.js:25`) — pre-existing taskkill error handling.
+- PID lockfile cleanup on abrupt process exit / SIGKILL (`server/index.js:1134`) — pre-existing process lifecycle cleanup behavior.
+
+
+## Deferred from: development of STORY-301 Workflow Automation Config Schema & API (2026-08-06)
+
+- source_spec: `STORY-301` (project DB `.vibe/project.db`, epic_03 / sprint_01 — no markdown spec file)
+  summary: `test/server-startup.test.js` fails 3 of 6 tests both in isolation and under `npm test`, and the failures predate this story.
+  evidence: Verified pre-existing by re-running the file with `server/db.js` stashed (3 fail either way) and by running the full suite with `test/workflow-configs-api.test.js` removed (same 4 failures, 473/477). The three are `kills a process bound to port 3001 and removes stale server.pid` (the disposable occupier exits before it binds), `boots on port 3001 and writes .vibe/server.pid`, and `clean-ports terminates the running server and frees the port`. Unlike every other REST suite, this file hard-codes `PORT = 3001` and writes `.vibe/server.pid` into the real repo root instead of a temp cwd, so it cannot run concurrently with a dev server or with itself. Giving it a private port band and temp cwd — the pattern the other seven suites already use — would isolate it. Out of scope here: STORY-301 touches only `workflow_configs` seeding and the `/api/workflow-configs` routes.
+
+- source_spec: `STORY-301` (project DB `.vibe/project.db`, epic_03 / sprint_01 — no markdown spec file)
+  summary: `test/logs-sql-surfaces.test.js:1267` ("the maximum page a caller can request stays bounded") fails under `npm test` but passes in isolation — a CPU-contention-sensitive perf ceiling, not a correctness regression.
+  evidence: The file passes 82/82 standalone and fails only when the suites run concurrently; the test's own comment acknowledges the 150ms `CEILING_MS` "carries wide headroom because `npm test` runs the suites concurrently and the CPU is shared", so the headroom is simply no longer wide enough on this machine. Confirmed independent of this story by removing `test/workflow-configs-api.test.js` and re-running (still fails). A render-cost ceiling asserted against wall-clock under an unbounded concurrent load will keep drifting; measuring it in a dedicated serial pass, or asserting relative cost against a baseline render, would make it stable.
+
+- source_spec: `STORY-301` (project DB `.vibe/project.db`, epic_03 / sprint_01 — no markdown spec file)
+  summary: Only `proj_myvibe` ever gets default workflow configs — a project scaffolded through the UI starts with an empty automation map.
+  evidence: `seedWorkflowConfigs()` in `server/db.js` runs once at `initDb()` and hard-codes `proj_myvibe`; neither `POST /api/projects` nor `POST /api/projects/init` calls it. Confirmed against the live database, where `proj_abba53d7` ("Schema Check") holds a single hand-written `IN_PROGRESS` row and the other four scaffolded projects hold none, so the status-change auto-trigger at `server/index.js:700` never fires for them. AC #1 contracts seeding of the tables, not per-project defaults, so seeding on project creation would have exceeded this story. Calling `seedWorkflowConfigs(projectId)` from the project-creation routes is the fix, and it is a product decision whether a new project should inherit the BMAD stage map or opt in.
+

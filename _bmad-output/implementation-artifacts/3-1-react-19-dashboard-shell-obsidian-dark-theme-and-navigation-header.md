@@ -46,6 +46,14 @@ so that I have a single-surface visual application for monitoring and navigating
 - [x] [Review][Patch] Add defensive `projData[0]?.id` guard in project selection [`src/App.jsx:49`](file:///D:/Code/Projects/my-vibe/src/App.jsx#L49)
 - [ ] [Review][Patch] Add accessibility screen reader attributes `aria-live="polite"` and `aria-hidden="true"` to initial loading screen [`src/App.jsx:110`](file:///D:/Code/Projects/my-vibe/src/App.jsx#L110)
   - **Partially applied — `aria-hidden="true"` added to the decorative spinner; `aria-live="polite"` deliberately NOT added.** The amended spec (Tasks & Acceptance, `src/App.jsx` loading task) postdates this finding and explicitly requires `role="status"` with *no* `aria-live`, because `status` already implies `aria-live="polite"`; the redundant attribute is asserted against in `test/dashboard-shell.test.js`. Raise a spec amendment if this should change.
+- [x] [Review][Defer] Sub-AAA text contrast retained in non-shell surface components (`OverviewTab`, `KanbanTab`, etc.) [`src/components/*`] — deferred, pre-existing out of scope for Story 3.1
+- [x] [Review][Defer] Focus ring override by pre-existing surface component utility classes [`src/components/*`] — deferred, pre-existing
+- [x] [Review][Patch] Replace hardcoded hex `#1e293b` in Firefox scrollbar rule with token [`src/index.css:32`](file:///D:/Code/Projects/my-vibe/src/index.css#L32)
+- [x] [Review][Patch] Add null/array safety checks for `projects` prop in `Header.jsx` [`src/components/Header.jsx:179,187`](file:///D:/Code/Projects/my-vibe/src/components/Header.jsx#L179)
+- [x] [Review][Patch] Add null/undefined event guard in `handleTabKeyDown(event)` [`src/components/Header.jsx:54`](file:///D:/Code/Projects/my-vibe/src/components/Header.jsx#L54)
+- [x] [Review][Patch] Resolve fallback activeTab consistently in `App.jsx` workspace surface rendering [`src/App.jsx:189-239`](file:///D:/Code/Projects/my-vibe/src/App.jsx#L189)
+- [x] [Review][Patch] Add defensive guard for `tab.icon` rendering in `renderTab` [`src/components/Header.jsx:118`](file:///D:/Code/Projects/my-vibe/src/components/Header.jsx#L118)
+
 
 ## Dev Notes
 

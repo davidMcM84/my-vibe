@@ -1,231 +1,774 @@
-import React, { useState, useEffect } from 'react';
-import { Terminal, Cpu, Play, Search, Code, CheckCircle, Database, Layers, Sparkles } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Cpu, Search, Play, CheckCircle, Sparkles, Code, Terminal, UserCheck } from 'lucide-react';
+import { FOCUS_RING, CONTROL_CLASS, TEXTAREA_CLASS } from './Modal.jsx';
 
-export default function WorkflowsTab({ currentProjectId }) {
-  const [skills, setSkills] = useState([]);
-  const [search, setSearch] = useState('');
-  const [selectedSkill, setSelectedSkill] = useState(null);
-  const [promptData, setPromptData] = useState(null);
-  const [loadingPrompt, setLoadingPrompt] = useState(false);
-  const [executing, setExecuting] = useState(false);
-  const [executionLog, setExecutionLog] = useState(null);
+/**
+ * The BMAD workflows runner surface (Story 3.4, AC #1, #2, #5).
+ *
+ * Every workflow, persona and system prompt on this surface comes out of
+ * `skill_definitions` in `.vibe/project.db` (AD-1) through `GET /api/skills`
+ * and `GET /api/skills/:skillName/prompt` — nothing here is hardcoded, which
+ * is why the header badge counts the rows that actually loaded rather than
+ * restating the 49 the migration ingests.
+ *
+ * The component holds hooks (the selected workflow, the persona filter, the
+ * generator parameters), so the zero-dependency suite cannot invoke it as a
+ * plain function the way it can `OverviewTab`. Every decision a test needs to
+ * drive therefore lives in an exported pure function below, and the `initial*`
+ * props are render seams: effects never run under `renderToStaticMarkup`, so
+ * without them the loaded state would be unreachable.
+ */
 
-  useEffect(() => {
-    fetch(`/api/skills?projectId=${currentProjectId || 'proj_myvibe'}`)
-      .then(res => res.json())
-      .then(data => {
-        setSkills(data || []);
-        if (data.length > 0) handleSelectSkill(data[0].skill_name);
-      })
-      .catch(err => console.error('Failed to load skills:', err));
-  }, [currentProjectId]);
+/** Every entity endpoint falls back to the bootstrap project when none is selected. */
+export const DEFAULT_PROJECT_ID = 'proj_myvibe';
 
-  const handleSelectSkill = (skillName) => {
-    setLoadingPrompt(true);
-    setSelectedSkill(skillName);
-    setExecutionLog(null);
+/** How long the "directive copied" confirmation stays up. */
+export const COPY_TOAST_MS = 2000;
 
-    fetch(`/api/skills/${skillName}/prompt?projectId=${currentProjectId || 'proj_myvibe'}`)
-      .then(res => res.json())
-      .then(data => {
-        setPromptData(data);
-        setLoadingPrompt(false);
-      })
-      .catch(err => {
-        console.error('Failed to fetch skill prompt:', err);
-        setLoadingPrompt(false);
-      });
-  };
+/**
+ * The filter bar contracted by AC #1: an All chip plus the five BMAD personas.
+ * The role travels with each chip so the selection is never colour-only.
+ */
+export const PERSONA_FILTERS = [
+    { id: 'all', label: 'All', role: 'Every database-backed workflow' },
+    { id: 'mary', label: '@mary', role: 'Business Analyst' },
+    { id: 'winston', label: '@winston', role: 'System Architect' },
+    { id: 'amelia', label: '@amelia', role: 'Senior Developer' },
+    { id: 'john', label: '@john', role: 'Product Manager' },
+    { id: 'paige', label: '@paige', role: 'Tech Writer' },
+];
 
-  const handleRunWorkflow = () => {
-    setExecuting(true);
-    setTimeout(() => {
-      setExecuting(false);
-      setExecutionLog({
-        timestamp: new Date().toLocaleTimeString(),
-        status: 'SUCCESS',
-        message: `Workflow /${selectedSkill} executed successfully against SQLite (.vibe/project.db)!`,
-        logId: 'log_' + Math.random().toString(36).substring(2, 9)
-      });
-    }, 1000);
-  };
+/** The parameters the directive generator interpolates into the assembled prompt. */
+export const TEMPLATE_FIELDS = [
+    {
+        id: 'objective',
+        label: 'Objective',
+        token: 'OBJECTIVE',
+        placeholder: 'Implement story 3.4 against the SQLite spine',
+        hint: 'What this persona should accomplish in the next turn.',
+        multiline: true,
+    },
+    {
+        id: 'target',
+        label: 'Target Entity',
+        token: 'TARGET',
+        placeholder: 'EPIC-0001 / STORY-0304',
+        hint: 'Optional. The epic, story or invariant key the work hangs off.',
+        multiline: false,
+    },
+    {
+        id: 'constraints',
+        label: 'Constraints',
+        token: 'CONSTRAINTS',
+        placeholder: 'Respect AD-1 and AD-3',
+        hint: 'Optional. Invariants the directive must not violate.',
+        multiline: false,
+    },
+];
 
-  const filteredSkills = skills.filter(s => 
-    s.skill_name.toLowerCase().includes(search.toLowerCase()) ||
-    (s.persona_name && s.persona_name.toLowerCase().includes(search.toLowerCase())) ||
-    (s.role && s.role.toLowerCase().includes(search.toLowerCase()))
-  );
+/* ------------------------------------------------------------------ *
+ * Pure helpers
+ * ------------------------------------------------------------------ */
 
-  return (
-    <div className="space-y-6">
-      {/* Header Banner */}
-      <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 relative overflow-hidden backdrop-blur-md">
-        <div className="absolute -right-10 -top-10 w-48 h-48 bg-indigo-500/10 rounded-full blur-3xl" />
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 relative z-10">
-          <div>
-            <div className="flex items-center space-x-3 mb-2">
-              <div className="p-2.5 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-indigo-400">
-                <Cpu className="w-6 h-6" />
-              </div>
-              <h2 className="text-xl font-bold text-slate-100">Database-Backed BMAD Workflows</h2>
-              <span className="px-2.5 py-0.5 bg-indigo-500/20 text-indigo-300 text-xs font-medium rounded-full border border-indigo-500/30">
-                49 DB Workflows
-              </span>
-            </div>
-            <p className="text-slate-400 text-sm max-w-2xl">
-              All BMAD slash commands and agent skills (<code className="text-indigo-300 font-mono">/bmad-x-x</code>) are stored, versioned, and dynamically context-resolved directly inside SQLite (<code className="text-indigo-300 font-mono">.vibe/project.db</code>).
-            </p>
-          </div>
+const cleanText = (value) => (typeof value === 'string' ? value.trim() : '');
 
-          <div className="flex items-center space-x-3 w-full md:w-auto">
-            <div className="relative flex-1 md:w-64">
-              <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search 49 workflows..."
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-                className="w-full bg-slate-950/80 border border-slate-800 rounded-xl pl-9 pr-4 py-2 text-sm text-slate-200 focus:outline-none focus:border-indigo-500/50"
-              />
-            </div>
-          </div>
-        </div>
-      </div>
+/** `@Winston`, `  MARY ` and `winston` all name the same agent. */
+export function normalizePersona(value) {
+    return cleanText(value).replace(/^@+/, '').trim().toLowerCase();
+}
 
-      {/* Main Grid: Workflows List + Prompt & Context Inspector */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Skill Cards List */}
-        <div className="lg:col-span-5 space-y-3 max-h-[700px] overflow-y-auto pr-1">
-          {filteredSkills.map((skill) => {
-            const isSelected = selectedSkill === skill.skill_name;
-            return (
-              <div
-                key={skill.id}
-                onClick={() => handleSelectSkill(skill.skill_name)}
-                className={`p-4 rounded-xl border cursor-pointer transition-all ${
-                  isSelected
-                    ? 'bg-indigo-950/40 border-indigo-500/60 shadow-lg shadow-indigo-500/10'
-                    : 'bg-slate-900/60 border-slate-800/80 hover:border-slate-700 hover:bg-slate-900/90'
-                }`}
-              >
-                <div className="flex items-start justify-between">
-                  <div className="space-y-1">
-                    <div className="flex items-center space-x-2">
-                      <span className="font-mono text-sm font-semibold text-indigo-300">
-                        /{skill.skill_name}
-                      </span>
-                      {skill.persona_name && (
-                        <span className="px-2 py-0.5 text-xs bg-purple-500/20 text-purple-300 rounded border border-purple-500/30">
-                          @{skill.persona_name}
-                        </span>
-                      )}
+/** Drops the null rows a partially-loaded fetch can leave in the array. */
+function rows(value) {
+    return Array.isArray(value) ? value.filter((row) => row && typeof row === 'object') : [];
+}
+
+/**
+ * The catalogue narrowed by persona chip and search box.
+ *
+ * A workflow with no `persona_name` belongs to All and to no persona chip —
+ * matching it against a chip would attribute someone else's workflow to a
+ * persona that never claimed it.
+ */
+export function filterSkills(skills, { persona, search } = {}) {
+    const wanted = normalizePersona(persona);
+    const needle = cleanText(search).toLowerCase();
+
+    return rows(skills).filter((skill) => {
+        if (wanted && wanted !== 'all' && normalizePersona(skill.persona_name) !== wanted) return false;
+        if (!needle) return true;
+        return [skill.skill_name, skill.persona_name, skill.role]
+            .some((field) => typeof field === 'string' && field.toLowerCase().includes(needle));
+    });
+}
+
+/** The badge count rendered on each filter chip. */
+export function countByPersona(skills) {
+    const loaded = rows(skills);
+    const counts = { all: loaded.length };
+    for (const filter of PERSONA_FILTERS) {
+        if (filter.id === 'all') continue;
+        counts[filter.id] = loaded.filter((s) => normalizePersona(s.persona_name) === filter.id).length;
+    }
+    return counts;
+}
+
+/** A count is a non-negative integer or it is not a count. */
+function toCount(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/**
+ * The four SQLite context counters AC #2 puts on the surface, resolved from
+ * whatever `GET /api/skills/:skillName/prompt` returned.
+ */
+export function resolveContextCounts(promptData) {
+    const summary = promptData && typeof promptData === 'object' ? promptData.contextSummary : null;
+    const safe = summary && typeof summary === 'object' ? summary : {};
+    return {
+        epicsCount: toCount(safe.epicsCount),
+        storiesCount: toCount(safe.storiesCount),
+        invariantsCount: toCount(safe.invariantsCount),
+        prdDocsCount: toCount(safe.prdDocsCount),
+        sysContextCount: toCount(safe.sysContextCount),
+    };
+}
+
+/**
+ * The persona directive a developer pastes into their LLM session.
+ *
+ * An unfilled parameter drops its whole line rather than emitting a dangling
+ * `TARGET:` — a blank token reads to the model as an empty instruction.
+ */
+export function buildDirective({ skill, promptData, values } = {}) {
+    if (!skill || typeof skill !== 'object') return '';
+    const name = cleanText(skill.skill_name);
+    if (!name) return '';
+
+    const persona = normalizePersona(skill.persona_name);
+    const role = cleanText(skill.role);
+    const supplied = values && typeof values === 'object' ? values : {};
+    const counts = resolveContextCounts(promptData);
+
+    const header = [`/${name}`, persona ? `@${persona}` : null, role ? `(${role})` : null]
+        .filter(Boolean)
+        .join(' ');
+
+    const parameters = TEMPLATE_FIELDS
+        .map((field) => {
+            const value = cleanText(supplied[field.id]);
+            return value ? `${field.token}: ${value}` : null;
+        })
+        .filter(Boolean);
+
+    const context =
+        `LIVE SQLITE CONTEXT (.vibe/project.db): ${counts.epicsCount} epics · ` +
+        `${counts.storiesCount} stories · ${counts.invariantsCount} invariants · ${counts.prdDocsCount} PRD docs`;
+
+    return [header, '', ...parameters, parameters.length ? '' : null, context]
+        .filter((line) => line !== null)
+        .join('\n');
+}
+
+/** Resolves a fetch implementation, so the suite can drive every branch. */
+function resolveFetch(fetchImpl) {
+    if (typeof fetchImpl === 'function') return fetchImpl;
+    return typeof fetch === 'function' ? fetch : null;
+}
+
+async function readJson(res) {
+    try {
+        return { ok: true, payload: await res.json() };
+    } catch (err) {
+        return { ok: false, error: err?.message || 'Failed to parse response body' };
+    }
+}
+
+/**
+ * `GET /api/skills` — the database-backed workflow catalogue.
+ *
+ * The route still answers a bare array while the entity routes answer the
+ * `{ ok, data }` envelope, so both shapes are accepted.
+ */
+export async function loadSkills(projectId, { fetchImpl } = {}) {
+    const doFetch = resolveFetch(fetchImpl);
+    if (!doFetch) return { ok: false, error: 'No fetch implementation available', skills: [] };
+
+    const id = cleanText(projectId) || DEFAULT_PROJECT_ID;
+    try {
+        const res = await doFetch(`/api/skills?projectId=${encodeURIComponent(id)}`);
+        const parsed = await readJson(res);
+        if (!parsed.ok) return { ok: false, error: parsed.error, skills: [] };
+        if (!res.ok) {
+            return { ok: false, error: parsed.payload?.error || `Request failed with status ${res.status}`, skills: [] };
+        }
+        const payload = parsed.payload;
+        const list = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
+        return { ok: true, error: null, skills: rows(list) };
+    } catch (err) {
+        return { ok: false, error: err?.message || 'Network request failed', skills: [] };
+    }
+}
+
+/**
+ * `GET /api/skills/:skillName/prompt` — the assembled prompt plus the live
+ * SQLite context counters for one workflow.
+ */
+export async function loadSkillPrompt(skillName, projectId, { fetchImpl } = {}) {
+    const name = cleanText(skillName);
+    if (!name) return { ok: false, error: 'A workflow name is required', prompt: null };
+
+    const doFetch = resolveFetch(fetchImpl);
+    if (!doFetch) return { ok: false, error: 'No fetch implementation available', prompt: null };
+
+    const id = cleanText(projectId) || DEFAULT_PROJECT_ID;
+    try {
+        // The skill name is a path segment: `bmad dev/story` would otherwise
+        // escape its segment and address a different route entirely.
+        const res = await doFetch(
+            `/api/skills/${encodeURIComponent(name)}/prompt?projectId=${encodeURIComponent(id)}`
+        );
+        const parsed = await readJson(res);
+        if (!parsed.ok) return { ok: false, error: parsed.error, prompt: null };
+        if (!res.ok) {
+            return { ok: false, error: parsed.payload?.error || `Request failed with status ${res.status}`, prompt: null };
+        }
+        return { ok: true, error: null, prompt: parsed.payload || null };
+    } catch (err) {
+        return { ok: false, error: err?.message || 'Network request failed', prompt: null };
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * Shared class strings
+ *
+ * Tailwind extracts class names statically, so every utility below is a
+ * complete literal. Nothing here may be assembled from a template variable.
+ * ------------------------------------------------------------------ */
+
+const PANEL = 'glass-panel rounded-2xl border border-slate-800';
+const COUNTER = 'rounded-xl border border-slate-800 bg-obsidian p-3';
+const CHIP_ON = 'border-indigo-500 bg-indigo-500/20 text-indigo-200';
+const CHIP_OFF = 'border-slate-800 bg-obsidian text-slate-300 hover:border-slate-600 hover:text-ink';
+const CARD_ON = 'border-indigo-500 bg-indigo-500/10';
+const CARD_OFF = 'border-slate-800 bg-obsidian hover:border-slate-600';
+
+/* ------------------------------------------------------------------ *
+ * WorkflowsTab
+ * ------------------------------------------------------------------ */
+
+/**
+ * @param {object} props
+ * @param {string} [props.currentProjectId] The acting project.
+ * @param {Array}  [props.initialSkills]    Render seam — the loaded catalogue.
+ * @param {object} [props.initialPrompt]    Render seam — the resolved prompt payload.
+ * @param {string} [props.initialPersona]   Render seam — the active filter chip.
+ * @param {string} [props.initialSearch]    Render seam — the search term.
+ * @param {string} [props.initialError]     Render seam — a failed catalogue load.
+ */
+export default function WorkflowsTab({
+    currentProjectId,
+    initialSkills = null,
+    initialPrompt = null,
+    initialPersona = 'all',
+    initialSearch = '',
+    initialError = '',
+    initialValues = null,
+}) {
+    const [skills, setSkills] = useState(() => rows(initialSkills));
+    const [loadError, setLoadError] = useState(initialError || '');
+    const [persona, setPersona] = useState(() => normalizePersona(initialPersona) || 'all');
+    const [search, setSearch] = useState(typeof initialSearch === 'string' ? initialSearch : '');
+    const [selected, setSelected] = useState(() => cleanText(initialPrompt?.skill?.skill_name));
+    const [promptData, setPromptData] = useState(
+        initialPrompt && typeof initialPrompt === 'object' ? initialPrompt : null
+    );
+    const [promptError, setPromptError] = useState('');
+    const [values, setValues] = useState(() => (initialValues && typeof initialValues === 'object' ? initialValues : {}));
+    const [copied, setCopied] = useState(false);
+    const [copyToken, setCopyToken] = useState(0);
+    const [workflowConfigs, setWorkflowConfigs] = useState([]);
+
+    useEffect(() => {
+        const id = currentProjectId || DEFAULT_PROJECT_ID;
+        fetch(`/api/workflow-configs?project_id=${encodeURIComponent(id)}`)
+            .then((res) => res.json())
+            .then((data) => {
+                const list = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+                setWorkflowConfigs(list);
+            })
+            .catch((err) => console.error('Failed to load workflow configs:', err));
+    }, [currentProjectId]);
+
+    const handleSaveWorkflowConfig = async (stage, workflow_name, runner_agent, runner_model, auto_trigger) => {
+        const id = currentProjectId || DEFAULT_PROJECT_ID;
+        try {
+            const res = await fetch('/api/workflow-configs', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    project_id: id,
+                    stage,
+                    workflow_name,
+                    runner_agent,
+                    runner_model,
+                    auto_trigger: auto_trigger ? 1 : 0,
+                }),
+            });
+            const data = await res.json();
+            if (data.ok || res.ok) {
+                const updated = data.data || data;
+                setWorkflowConfigs((prev) => {
+                    const idx = prev.findIndex((c) => c.stage === stage);
+                    if (idx >= 0) {
+                        const next = [...prev];
+                        next[idx] = updated;
+                        return next;
+                    }
+                    return [...prev, updated];
+                });
+            }
+        } catch (err) {
+            console.error('Failed to save workflow config:', err);
+        }
+    };
+
+    const selectSkill = (skillName) => {
+        setSelected(skillName);
+        setPromptData(null);
+        setPromptError('');
+        loadSkillPrompt(skillName, currentProjectId).then((result) => {
+            setSelected((current) => {
+                if (current === skillName) {
+                    setPromptData(result.prompt);
+                    setPromptError(result.ok ? '' : result.error);
+                }
+                return current;
+            });
+        });
+    };
+
+    // Effects never run under `renderToStaticMarkup`, so everything below is
+    // browser-only behaviour: the render seams above are what the suite drives.
+    // The catalogue re-resolves whenever the acting project changes, because
+    // `skill_definitions` carries project-scoped overrides alongside the global
+    // rows (`project_id IS NULL OR project_id = ?`).
+    useEffect(() => {
+        let cancelled = false;
+        loadSkills(currentProjectId).then((result) => {
+            if (cancelled) return;
+            setSkills(result.skills);
+            setLoadError(result.ok ? '' : result.error);
+            const first = result.skills[0]?.skill_name;
+            if (first) selectSkill(first);
+        });
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [currentProjectId]);
+
+    useEffect(() => {
+        if (!copied) return undefined;
+        const timer = setTimeout(() => setCopied(false), COPY_TOAST_MS);
+        return () => clearTimeout(timer);
+    }, [copied, copyToken]);
+
+    const counts = useMemo(() => countByPersona(skills), [skills]);
+    const visible = useMemo(() => filterSkills(skills, { persona, search }), [skills, persona, search]);
+    const context = resolveContextCounts(promptData);
+    const activeSkill = promptData?.skill || null;
+    const directive = buildDirective({ skill: activeSkill, promptData, values });
+
+    const handleCopyDirective = () => {
+        const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : null;
+        if (!directive || !clipboard || typeof clipboard.writeText !== 'function') return;
+        Promise.resolve(clipboard.writeText(directive)).then(
+            () => {
+                setCopied(true);
+                setCopyToken((t) => t + 1);
+            },
+            () => setCopied(false)
+        );
+    };
+
+    const contextCounters = [
+        { key: 'epics', label: 'Active Epics', value: context.epicsCount, tone: 'text-indigo-300' },
+        { key: 'stories', label: 'Active Stories', value: context.storiesCount, tone: 'text-emerald-300' },
+        { key: 'invariants', label: 'Invariants', value: context.invariantsCount, tone: 'text-amber-300' },
+        { key: 'prd', label: 'PRD Docs', value: context.prdDocsCount, tone: 'text-purple-300' },
+    ];
+
+    return (
+        <div className="space-y-6">
+            {/* ---------------------------------------------------------- *
+                Header: what this surface is, and how to narrow it
+             * ---------------------------------------------------------- */}
+            <section aria-labelledby="workflows-heading" className={`${PANEL} relative overflow-hidden p-6`}>
+                <div aria-hidden="true" className="absolute -right-10 -top-10 h-48 w-48 rounded-full bg-indigo-500/10 blur-3xl" />
+                <div className="relative z-10 space-y-4">
+                    <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+                        <div>
+                            <div className="mb-2 flex flex-wrap items-center gap-3">
+                                <span className="rounded-xl border border-indigo-500/20 bg-indigo-500/10 p-2.5 text-indigo-300">
+                                    <Cpu aria-hidden="true" className="h-6 w-6" />
+                                </span>
+                                <h1 id="workflows-heading" className="text-xl font-bold text-ink">
+                                    Database-Backed BMAD Workflows
+                                </h1>
+                                <span className="rounded-full border border-indigo-500/30 bg-indigo-500/20 px-2.5 py-0.5 text-xs font-medium text-indigo-200">
+                                    {`${skills.length} DB Workflows`}
+                                </span>
+                            </div>
+                            <p className="max-w-2xl text-sm text-slate-300">
+                                Every slash command and agent skill is stored, versioned and context-resolved inside
+                                {' '}
+                                <code className="font-mono text-indigo-300">.vibe/project.db</code>
+                                {' '}
+                                — the catalogue below is whatever <code className="font-mono text-indigo-300">skill_definitions</code> currently holds.
+                            </p>
+                        </div>
+
+                        <div className="w-full md:w-72">
+                            <label htmlFor="workflow-search" className="mb-1.5 block text-xs font-semibold text-slate-300">
+                                Search workflows
+                            </label>
+                            <div className="relative">
+                                <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                                <input
+                                    id="workflow-search"
+                                    type="search"
+                                    value={search}
+                                    onChange={(e) => setSearch(e.target.value)}
+                                    placeholder="Name, persona or role"
+                                    className={`${CONTROL_CLASS} pl-9`}
+                                />
+                            </div>
+                        </div>
                     </div>
-                    {skill.role && (
-                      <p className="text-xs text-slate-400 line-clamp-1">{skill.role}</p>
+
+                    {/* Persona filter chips. `aria-pressed` carries the state a
+                        tint alone would hide (WCAG 1.4.1). */}
+                    <div className="flex flex-wrap items-center gap-2">
+                        <span className="mr-1 flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+                            <UserCheck aria-hidden="true" className="h-4 w-4" />
+                            Persona
+                        </span>
+                        {PERSONA_FILTERS.map((filter) => {
+                            const active = persona === filter.id;
+                            return (
+                                <button
+                                    key={filter.id}
+                                    type="button"
+                                    data-persona-filter={filter.id}
+                                    aria-pressed={active}
+                                    onClick={() => setPersona(filter.id)}
+                                    title={filter.role}
+                                    className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${active ? CHIP_ON : CHIP_OFF} ${FOCUS_RING}`}
+                                >
+                                    {filter.label}
+                                    <span className="ml-1.5 font-mono text-slate-400">{counts[filter.id] ?? 0}</span>
+                                    <span className="sr-only">{` — ${filter.role}`}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+
+                    {loadError && (
+                        <p role="alert" className="rounded-xl border border-red-300/30 bg-red-300/10 px-4 py-3 text-xs font-semibold text-red-300">
+                            {loadError}
+                        </p>
                     )}
-                  </div>
-                  <span className="text-[10px] text-slate-500 font-mono">SQLite DB</span>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+            </section>
 
-        {/* Right Column: Dynamic Prompt & Context Resolver Inspector */}
-        <div className="lg:col-span-7 space-y-4">
-          {loadingPrompt ? (
-            <div className="h-96 bg-slate-900/60 border border-slate-800 rounded-2xl flex items-center justify-center space-y-3">
-              <div className="w-8 h-8 rounded-lg bg-indigo-500 animate-spin flex items-center justify-center">
-                <div className="w-4 h-4 bg-slate-950 rounded-sm" />
-              </div>
-            </div>
-          ) : promptData ? (
-            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 space-y-6">
-              {/* Header Details */}
-              <div className="flex items-center justify-between pb-4 border-b border-slate-800">
-                <div>
-                  <div className="flex items-center space-x-3">
-                    <h3 className="text-lg font-bold text-slate-100 font-mono">
-                      /{promptData.skill.skill_name}
-                    </h3>
-                    {promptData.skill.persona_name && (
-                      <span className="px-2.5 py-0.5 text-xs bg-purple-500/20 text-purple-300 font-medium rounded-full border border-purple-500/30">
-                        @{promptData.skill.persona_name}
-                      </span>
+            {/* ---------------------------------------------------------- *
+                Vibe Kanban Automated Workflow Matrix Section
+             * ---------------------------------------------------------- */}
+            <section aria-labelledby="automation-matrix-heading" className={`${PANEL} space-y-4 p-6`}>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                    <div>
+                        <h2 id="automation-matrix-heading" className="text-base font-bold text-ink flex items-center gap-2">
+                            <Sparkles className="h-5 w-5 text-indigo-300" />
+                            Vibe Kanban Stage Automation Matrix
+                        </h2>
+                        <p className="text-xs text-slate-300">
+                            Automate AI agent execution when stories move into each Kanban status column.
+                        </p>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {[
+                        { stage: 'BACKLOG', label: 'Backlog / Creation', defaultWf: 'bmad-create-story' },
+                        { stage: 'IN_PROGRESS', label: 'In Progress / Dev', defaultWf: 'bmad-dev-story' },
+                        { stage: 'IN_REVIEW', label: 'In Review / Review', defaultWf: 'bmad-code-review' },
+                    ].map((stg) => {
+                        const cfg = workflowConfigs.find((c) => c.stage === stg.stage) || {
+                            stage: stg.stage,
+                            workflow_name: stg.defaultWf,
+                            runner_agent: 'antigravity',
+                            runner_model: 'gemini-3.6-flash',
+                            auto_trigger: 1,
+                        };
+
+                        return (
+                            <div key={stg.stage} className="rounded-xl border border-slate-800 bg-obsidian p-4 space-y-3">
+                                <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
+                                    <span className="font-mono text-xs font-bold text-indigo-300">{stg.label}</span>
+                                    <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={Boolean(cfg.auto_trigger)}
+                                            onChange={(e) =>
+                                                handleSaveWorkflowConfig(stg.stage, cfg.workflow_name, cfg.runner_agent, cfg.runner_model, e.target.checked)
+                                            }
+                                            className={`rounded border-slate-700 bg-slate-900 text-indigo-300 ${FOCUS_RING}`}
+                                        />
+                                        Auto Trigger
+                                    </label>
+                                </div>
+
+                                <div className="space-y-2 text-xs">
+                                    <div>
+                                        <label className="block text-slate-300 mb-1">Triggered Workflow</label>
+                                        <input
+                                            type="text"
+                                            value={cfg.workflow_name || stg.defaultWf}
+                                            onChange={(e) =>
+                                                handleSaveWorkflowConfig(stg.stage, e.target.value, cfg.runner_agent, cfg.runner_model, cfg.auto_trigger)
+                                            }
+                                            className={`${CONTROL_CLASS} text-xs font-mono`}
+                                        />
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <div>
+                                            <label className="block text-slate-300 mb-1">Agent Runner</label>
+                                            <select
+                                                value={cfg.runner_agent || 'antigravity'}
+                                                onChange={(e) =>
+                                                    handleSaveWorkflowConfig(stg.stage, cfg.workflow_name, e.target.value, cfg.runner_model, cfg.auto_trigger)
+                                                }
+                                                className={`${CONTROL_CLASS} text-xs`}
+                                            >
+                                                <option value="antigravity">Antigravity</option>
+                                                <option value="claude-code">Claude Code</option>
+                                                <option value="custom">Custom Runner</option>
+                                            </select>
+                                        </div>
+
+                                        <div>
+                                            <label className="block text-slate-300 mb-1">Target Model</label>
+                                            <select
+                                                value={cfg.runner_model || (cfg.runner_agent === 'claude-code' ? 'claude-opus-5' : 'gemini-3.6-flash-high')}
+                                                onChange={(e) =>
+                                                    handleSaveWorkflowConfig(stg.stage, cfg.workflow_name, cfg.runner_agent, e.target.value, cfg.auto_trigger)
+                                                }
+                                                className={`${CONTROL_CLASS} text-xs`}
+                                            >
+                                                {cfg.runner_agent === 'claude-code' ? (
+                                                    <>
+                                                        <option value="claude-opus-5">Claude Opus 5 (Default)</option>
+                                                        <option value="claude-fable">Claude Fable</option>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <option value="gemini-3.6-flash-high">Gemini 3.6 Flash (High)</option>
+                                                        <option value="gemini-3.5-high">Gemini 3.5 (High)</option>
+                                                        <option value="gemini-3.5-medium">Gemini 3.5 (Medium)</option>
+                                                        <option value="gemini-3.5-low">Gemini 3.5 (Low)</option>
+                                                    </>
+                                                )}
+                                            </select>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            </section>
+
+            {/* ---------------------------------------------------------- *
+                Catalogue + inspector
+             * ---------------------------------------------------------- */}
+            <div data-grid="workflows" className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                <section aria-labelledby="catalogue-heading" className="space-y-3 lg:col-span-5">
+                    <h2 id="catalogue-heading" className="text-sm font-semibold text-slate-300">
+                        {`Workflow Catalogue (${visible.length})`}
+                    </h2>
+
+                    {visible.length === 0 ? (
+                        <p className={`${PANEL} p-6 text-sm text-slate-300`}>
+                            No workflows match this filter. Run the BMAD migration to populate
+                            {' '}
+                            <code className="font-mono text-indigo-300">skill_definitions</code>, or widen the search.
+                        </p>
+                    ) : (
+                        <ul className="max-h-[700px] space-y-3 overflow-y-auto pr-1">
+                            {visible.map((skill) => {
+                                const isSelected = selected === skill.skill_name;
+                                const handle = normalizePersona(skill.persona_name);
+                                return (
+                                    <li key={skill.id || skill.skill_name}>
+                                        <button
+                                            type="button"
+                                            data-skill={skill.skill_name}
+                                            aria-current={isSelected ? 'true' : undefined}
+                                            onClick={() => selectSkill(skill.skill_name)}
+                                            className={`w-full rounded-xl border p-4 text-left transition-colors ${isSelected ? CARD_ON : CARD_OFF} ${FOCUS_RING}`}
+                                        >
+                                            <span className="flex items-start justify-between gap-3">
+                                                <span className="space-y-1">
+                                                    <span className="flex flex-wrap items-center gap-2">
+                                                        <span className="font-mono text-sm font-semibold text-indigo-300">
+                                                            {`/${skill.skill_name}`}
+                                                        </span>
+                                                        {handle && (
+                                                            <span className="rounded border border-purple-500/30 bg-purple-500/20 px-2 py-0.5 text-xs text-purple-300">
+                                                                {`@${handle}`}
+                                                            </span>
+                                                        )}
+                                                    </span>
+                                                    {skill.role && (
+                                                        <span className="block text-xs text-slate-300">{skill.role}</span>
+                                                    )}
+                                                </span>
+                                                <span className="shrink-0 font-mono text-[10px] text-slate-400">SQLite DB</span>
+                                            </span>
+                                        </button>
+                                    </li>
+                                );
+                            })}
+                        </ul>
                     )}
-                  </div>
-                  <p className="text-xs text-slate-400 mt-1">
-                    {promptData.skill.role || 'DB-Backed BMAD Workflow Execution Unit'}
-                  </p>
-                </div>
+                </section>
 
-                <button
-                  onClick={handleRunWorkflow}
-                  disabled={executing}
-                  className="flex items-center space-x-2 px-4 py-2 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white text-xs font-semibold rounded-xl shadow-lg transition-all disabled:opacity-50"
-                >
-                  <Play className="w-3.5 h-3.5 fill-white" />
-                  <span>{executing ? 'Executing...' : 'Run Workflow'}</span>
-                </button>
-              </div>
+                <section aria-labelledby="inspector-heading" className={`${PANEL} space-y-6 p-6 lg:col-span-7`}>
+                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
+                        <div>
+                            <h2 id="inspector-heading" className="font-mono text-lg font-bold text-ink">
+                                {activeSkill ? `/${activeSkill.skill_name}` : 'Directive Inspector'}
+                            </h2>
+                            <p className="mt-1 text-xs text-slate-300">
+                                {activeSkill
+                                    ? (activeSkill.role || 'Database-backed BMAD workflow execution unit')
+                                    : 'Select a workflow to resolve its live SQLite context.'}
+                            </p>
+                        </div>
+                        {activeSkill && normalizePersona(activeSkill.persona_name) && (
+                            <span className="rounded-full border border-purple-500/30 bg-purple-500/20 px-2.5 py-0.5 text-xs font-medium text-purple-300">
+                                {`@${normalizePersona(activeSkill.persona_name)}`}
+                            </span>
+                        )}
+                    </div>
 
-              {/* Active DB Context Badges */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="p-3 bg-slate-950/60 border border-slate-800/80 rounded-xl">
-                  <span className="text-[10px] text-slate-400 font-mono">Active Epics</span>
-                  <p className="text-base font-bold text-indigo-400">
-                    {promptData.contextSummary.epicsCount}
-                  </p>
-                </div>
-                <div className="p-3 bg-slate-950/60 border border-slate-800/80 rounded-xl">
-                  <span className="text-[10px] text-slate-400 font-mono">Active Stories</span>
-                  <p className="text-base font-bold text-emerald-400">
-                    {promptData.contextSummary.storiesCount}
-                  </p>
-                </div>
-                <div className="p-3 bg-slate-950/60 border border-slate-800/80 rounded-xl">
-                  <span className="text-[10px] text-slate-400 font-mono">Invariants</span>
-                  <p className="text-base font-bold text-amber-400">
-                    {promptData.contextSummary.invariantsCount}
-                  </p>
-                </div>
-                <div className="p-3 bg-slate-950/60 border border-slate-800/80 rounded-xl">
-                  <span className="text-[10px] text-slate-400 font-mono">PRD Docs</span>
-                  <p className="text-base font-bold text-purple-400">
-                    {promptData.contextSummary.prdDocsCount}
-                  </p>
-                </div>
-              </div>
+                    {promptError && (
+                        <p role="alert" className="rounded-xl border border-red-300/30 bg-red-300/10 px-4 py-3 text-xs font-semibold text-red-300">
+                            {promptError}
+                        </p>
+                    )}
 
-              {/* Execution Log Alert */}
-              {executionLog && (
-                <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex items-center justify-between text-xs text-emerald-300">
-                  <div className="flex items-center space-x-2">
-                    <CheckCircle className="w-4 h-4 text-emerald-400" />
-                    <span>{executionLog.message}</span>
-                  </div>
-                  <span className="font-mono text-[10px] text-emerald-400/70">{executionLog.timestamp}</span>
-                </div>
-              )}
+                    {/* Live SQLite context counters (AC #2) */}
+                    <div className="space-y-2">
+                        <h3 className="text-xs font-semibold text-slate-300">Active Database Context</h3>
+                        <div data-grid="context-counts" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                            {contextCounters.map((counter) => (
+                                <div key={counter.key} data-counter={counter.key} className={COUNTER}>
+                                    <span className="font-mono text-[10px] text-slate-400">{counter.label}</span>
+                                    <p className={`text-base font-bold ${counter.tone}`}>{counter.value}</p>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
 
-              {/* Assembled DB Prompt Preview */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs text-slate-400 font-mono">
-                  <span>SQLite Dynamic Prompt & Context Payload</span>
-                  <span className="text-indigo-400">Source: skill_definitions</span>
-                </div>
-                <pre className="p-4 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-slate-300 max-h-96 overflow-y-auto whitespace-pre-wrap">
-                  {promptData.assembledPrompt}
-                </pre>
-              </div>
+                    {/* Interactive persona directive template generator (AC #1) */}
+                    <div className="space-y-3">
+                        <h3 className="flex items-center gap-2 text-xs font-semibold text-slate-300">
+                            <Sparkles aria-hidden="true" className="h-4 w-4 text-purple-300" />
+                            Directive Template Generator
+                        </h3>
+
+                        <div className="space-y-3">
+                            {TEMPLATE_FIELDS.map((field) => {
+                                const id = `directive-${field.id}`;
+                                const controlProps = {
+                                    id,
+                                    value: typeof values[field.id] === 'string' ? values[field.id] : '',
+                                    placeholder: field.placeholder,
+                                    'aria-describedby': `${id}-hint`,
+                                    onChange: (e) => setValues((prev) => ({ ...prev, [field.id]: e.target.value })),
+                                };
+                                return (
+                                    <div key={field.id} className="space-y-1.5">
+                                        <label htmlFor={id} className="block text-xs font-semibold text-slate-300">
+                                            {field.label}
+                                        </label>
+                                        {field.multiline
+                                            ? <textarea {...controlProps} className={TEXTAREA_CLASS} />
+                                            : <input type="text" {...controlProps} className={CONTROL_CLASS} />}
+                                        <p id={`${id}-hint`} className="text-[11px] text-slate-400">{field.hint}</p>
+                                    </div>
+                                );
+                            })}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3">
+                            <button
+                                type="button"
+                                data-action="copy-directive"
+                                onClick={handleCopyDirective}
+                                disabled={!directive}
+                                className={`flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-400 ${FOCUS_RING}`}
+                            >
+                                <Play aria-hidden="true" className="h-3.5 w-3.5" />
+                                Copy Directive
+                            </button>
+                            {copied && (
+                                <span
+                                    data-toast="directive-copied"
+                                    role="status"
+                                    className="flex items-center gap-2 text-xs font-semibold text-emerald-300"
+                                >
+                                    <CheckCircle aria-hidden="true" className="h-4 w-4" />
+                                    Directive copied to clipboard!
+                                </span>
+                            )}
+                        </div>
+
+                        <div className="space-y-2">
+                            <h4 className="flex items-center gap-2 font-mono text-xs text-slate-300">
+                                <Code aria-hidden="true" className="h-4 w-4 text-indigo-300" />
+                                Assembled Directive Preview
+                            </h4>
+                            <pre
+                                data-directive-preview="true"
+                                className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl border border-indigo-500/30 bg-obsidian p-4 font-mono text-xs text-slate-300"
+                            >
+                                {directive || 'Select a workflow to assemble its persona directive.'}
+                            </pre>
+                        </div>
+                    </div>
+
+                    {/* The prompt the server assembled straight out of SQLite (AC #2) */}
+                    <div className="space-y-2">
+                        <h3 className="flex items-center justify-between gap-2 font-mono text-xs text-slate-300">
+                            <span className="flex items-center gap-2">
+                                <Terminal aria-hidden="true" className="h-4 w-4 text-indigo-300" />
+                                SQLite Dynamic Prompt &amp; Context Payload
+                            </span>
+                            <span className="text-indigo-300">Source: skill_definitions</span>
+                        </h3>
+                        <pre
+                            data-assembled-prompt="true"
+                            className="max-h-96 overflow-y-auto whitespace-pre-wrap rounded-xl border border-slate-800 bg-obsidian p-4 font-mono text-xs text-slate-300"
+                        >
+                            {typeof promptData?.assembledPrompt === 'string'
+                                ? promptData.assembledPrompt
+                                : 'No prompt resolved yet.'}
+                        </pre>
+                    </div>
+                </section>
             </div>
-          ) : (
-            <div className="h-96 bg-slate-900/60 border border-slate-800 rounded-2xl flex items-center justify-center text-slate-500 text-sm">
-              Select a workflow from the list to inspect dynamic DB context resolution.
-            </div>
-          )}
         </div>
-      </div>
-    </div>
-  );
+    );
 }

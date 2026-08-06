@@ -51,6 +51,7 @@ const FOCUS_RING_NO_OFFSET = 'focus-visible:outline-none focus-visible:ring-2 fo
  * are located from the event target, so no refs are required.
  */
 export function handleTabKeyDown(event) {
+  if (!event || !event.key) return;
   const key = event.key;
   if (key !== 'ArrowRight' && key !== 'ArrowLeft' && key !== 'Home' && key !== 'End') return;
 
@@ -115,7 +116,7 @@ function renderTab(tab, variant, resolvedActiveTab, setActiveTab) {
       onClick={() => typeof setActiveTab === 'function' && setActiveTab(tab.id)}
       className={`flex items-center ${compact ? 'space-x-1.5 px-2.5 py-1.5 rounded-md whitespace-nowrap' : 'space-x-2 px-3 py-2 rounded-lg transition-all'} text-xs font-medium ${isActive ? ACTIVE_TAB_CLASS : INACTIVE_TAB_CLASS} ${compact ? FOCUS_RING_NO_OFFSET : FOCUS_RING}`}
     >
-      <Icon aria-hidden="true" className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} ${isActive ? 'text-indigo-300' : 'text-slate-400'}`} />
+      {Icon ? <Icon aria-hidden="true" className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} ${isActive ? 'text-indigo-300' : 'text-slate-400'}`} /> : null}
       <span>{tab.label}</span>
     </button>
   );
@@ -176,7 +177,7 @@ export default function Header({
           {/* Quick Actions & Project Switcher */}
           <div className="flex items-center space-x-3">
             {/* Project Switcher */}
-            {projects.length > 0 && (
+            {Array.isArray(projects) && projects.length > 0 && (
               <select
                 id="header-project-select"
                 aria-label="Active project"
@@ -184,8 +185,8 @@ export default function Header({
                 onChange={(e) => onSelectProject && onSelectProject(e.target.value)}
                 className={`bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200 px-3 py-1.5 focus:border-indigo-500/50 ${FOCUS_RING}`}
               >
-                {projects.map((p, index) => (
-                  <option key={p.id || index} value={p.id || ''}>
+                {projects.map((p, index) => p && (
+                  <option key={p.id ?? index} value={p.id ?? ''}>
                     {p.name || 'Unnamed Project'} ({p.status || 'unknown'})
                   </option>
                 ))}

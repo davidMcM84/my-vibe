@@ -62,8 +62,9 @@ ports.forEach(port => {
   }
 });
 
-// Remove PID lockfile if present
-const pidPath = path.join(__dirname, '..', '.vibe', 'server.pid');
+// Remove PID lockfile if present. Resolved from process.cwd() to match where
+// server/index.js writes it and where server/db.js keeps .vibe/project.db (AD-1).
+const pidPath = path.join(process.cwd(), '.vibe', 'server.pid');
 if (fs.existsSync(pidPath)) {
   try {
     fs.unlinkSync(pidPath);

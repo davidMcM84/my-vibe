@@ -9,9 +9,9 @@
 | **Journal Mode** | WAL |
 | **Foreign Keys** | ON |
 | **Active Sprint** | Sprint 1: Bootstrap |
-| **Table Count** | 11 |
-| **DDL Size** | 5971 chars |
-| **Generated Date** | 2026-08-06T02:07:12.724Z |
+| **Table Count** | 13 |
+| **DDL Size** | 7386 chars |
+| **Generated Date** | 2026-08-06T05:47:23.169Z |
 | **Status** | ACTIVE |
 
 > **SYSTEM NOTICE FOR AI AGENTS:** This project persists all epics, stories, sprints, tasks, architecture invariants, and persona audit logs in the local SQLite database at `.vibe/project.db`. This file is auto-generated from the **live database schema** — do not edit it by hand; it is regenerated on every initialization and schema mutation.
@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS stories (
             status TEXT DEFAULT 'BACKLOG',
             assigned_persona TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, assigned_agent TEXT DEFAULT 'antigravity', assigned_model TEXT DEFAULT 'gemini-3.6-flash',
             FOREIGN KEY (epic_id) REFERENCES epics(id) ON DELETE CASCADE,
             FOREIGN KEY (sprint_id) REFERENCES sprints(id) ON DELETE SET NULL
         );
@@ -170,6 +170,35 @@ CREATE TABLE IF NOT EXISTS headers (
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
 
+CREATE TABLE IF NOT EXISTS workflow_configs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            workflow_name TEXT NOT NULL,
+            runner_agent TEXT DEFAULT 'antigravity',
+            runner_model TEXT DEFAULT 'gemini-3.6-flash',
+            auto_trigger INTEGER DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            UNIQUE(project_id, stage)
+        );
+
+CREATE TABLE IF NOT EXISTS workflow_runs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            story_id TEXT NOT NULL,
+            workflow_name TEXT NOT NULL,
+            runner_agent TEXT NOT NULL,
+            runner_model TEXT NOT NULL,
+            status TEXT DEFAULT 'PENDING',
+            logs TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY (story_id) REFERENCES stories(id) ON DELETE CASCADE
+        );
+
 CREATE INDEX IF NOT EXISTS idx_epics_project ON epics(project_id, epic_key);
 
 CREATE INDEX IF NOT EXISTS idx_stories_project ON stories(project_id, story_key);
@@ -185,6 +214,8 @@ CREATE INDEX IF NOT EXISTS idx_skill_defs ON skill_definitions(skill_name, proje
 CREATE UNIQUE INDEX IF NOT EXISTS uq_sys_context ON system_context(project_id, context_key);
 
 CREATE INDEX IF NOT EXISTS idx_headers_project ON headers(project_id, header_key);
+
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_story ON workflow_runs(story_id, created_at);
 ```
 
 ---
@@ -264,10 +295,10 @@ CREATE INDEX IF NOT EXISTS idx_headers_project ON headers(project_id, header_key
 | Metric | Live Value |
 | :--- | :--- |
 | **Open Epics** | 11 |
-| **Active/Backlog Stories** | 15 |
-| **Open Tasks** | 1 |
-| **Architecture Invariants** | 2 |
-| **Persona Audit Log Entries** | 14 |
+| **Active/Backlog Stories** | 11 |
+| **Open Tasks** | 0 |
+| **Architecture Invariants** | 4 |
+| **Persona Audit Log Entries** | 54 |
 
 ---
 
