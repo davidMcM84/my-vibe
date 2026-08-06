@@ -300,13 +300,16 @@ describe('AC #2: GET/PUT /api/workflow-configs', () => {
         const { status, body } = await api('PUT', '/api/workflow-configs', {
             stage: 'IN_REVIEW',
             workflow_name: 'bmad-review-edge-case-hunter',
-            runner_agent: 'claude',
+            // 'claude' was never a runner id — the agent is registered as
+            // 'claude-code'. PUT now validates against shared/runner-catalog.json,
+            // so the typo is a 400 rather than an unrunnable stored config.
+            runner_agent: 'claude-code',
             runner_model: 'claude-opus-5',
         });
 
         assert.strictEqual(status, 200);
         assert.strictEqual(body.data.workflow_name, 'bmad-review-edge-case-hunter');
-        assert.strictEqual(body.data.runner_agent, 'claude');
+        assert.strictEqual(body.data.runner_agent, 'claude-code');
         assert.strictEqual(body.data.runner_model, 'claude-opus-5');
 
         const { body: after } = await api('GET', '/api/workflow-configs');

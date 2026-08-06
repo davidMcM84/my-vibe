@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Cpu, Search, Play, CheckCircle, Sparkles, Code, Terminal, UserCheck } from 'lucide-react';
 import { FOCUS_RING, CONTROL_CLASS, TEXTAREA_CLASS } from './Modal.jsx';
+import { AGENT_OPTIONS, modelsForAgent, defaultModelFor, resolveAgentId, resolveModelId, DEFAULT_AGENT_ID } from '../runner-catalog.js';
 
 /**
  * The BMAD workflows runner surface (Story 3.4, AC #1, #2, #5).
@@ -327,6 +328,11 @@ export default function WorkflowsTab({
                     }
                     return [...prev, updated];
                 });
+            } else {
+                // The route now 400s an agent or model the catalogue does not
+                // know; without this branch the rejection was swallowed and the
+                // matrix went on showing a selection the server never stored.
+                console.error('Failed to save workflow config:', data?.error || `HTTP ${res.status}`);
             }
         } catch (err) {
             console.error('Failed to save workflow config:', err);
@@ -505,10 +511,24 @@ export default function WorkflowsTab({
                         const cfg = workflowConfigs.find((c) => c.stage === stg.stage) || {
                             stage: stg.stage,
                             workflow_name: stg.defaultWf,
-                            runner_agent: 'antigravity',
-                            runner_model: 'gemini-3.6-flash',
+                            runner_agent: DEFAULT_AGENT_ID,
+                            runner_model: defaultModelFor(DEFAULT_AGENT_ID),
                             auto_trigger: 1,
                         };
+
+                        // Both selects render straight off shared/runner-catalog.json,
+                        // the same file the API validates against — the two lists this
+                        // surface used to hardcode had already drifted from the Kanban
+                        // drawer's and from the fallback directly above them.
+                        //
+                        // These resolved values are for *display* and for the two
+                        // runner selects. Controls that change something else send
+                        // the stored values back untouched: persisting a resolution
+                        // as a side effect of ticking Auto Trigger, or of every
+                        // keystroke in the workflow name, would silently rewrite a
+                        // runner selection the user never touched.
+                        const cfgAgent = resolveAgentId(cfg.runner_agent);
+                        const cfgModel = resolveModelId(cfg.runner_model, cfgAgent);
 
                         return (
                             <div key={stg.stage} className="rounded-xl border border-slate-800 bg-obsidian p-4 space-y-3">
@@ -544,40 +564,32 @@ export default function WorkflowsTab({
                                         <div>
                                             <label className="block text-slate-300 mb-1">Agent Runner</label>
                                             <select
-                                                value={cfg.runner_agent || 'antigravity'}
+                                                value={cfgAgent}
                                                 onChange={(e) =>
-                                                    handleSaveWorkflowConfig(stg.stage, cfg.workflow_name, e.target.value, cfg.runner_model, cfg.auto_trigger)
+                                                    // The model travels with the agent, so the saved pair
+                                                    // is always one that agent can actually run.
+                                                    handleSaveWorkflowConfig(stg.stage, cfg.workflow_name, e.target.value, defaultModelFor(e.target.value), cfg.auto_trigger)
                                                 }
                                                 className={`${CONTROL_CLASS} text-xs`}
                                             >
-                                                <option value="antigravity">Antigravity</option>
-                                                <option value="claude-code">Claude Code</option>
-                                                <option value="custom">Custom Runner</option>
+                                                {AGENT_OPTIONS.map((opt) => (
+                                                    <option key={opt.id} value={opt.id}>{opt.label}</option>
+                                                ))}
                                             </select>
                                         </div>
 
                                         <div>
                                             <label className="block text-slate-300 mb-1">Target Model</label>
                                             <select
-                                                value={cfg.runner_model || (cfg.runner_agent === 'claude-code' ? 'claude-opus-5' : 'gemini-3.6-flash-high')}
+                                                value={cfgModel}
                                                 onChange={(e) =>
-                                                    handleSaveWorkflowConfig(stg.stage, cfg.workflow_name, cfg.runner_agent, e.target.value, cfg.auto_trigger)
+                                                    handleSaveWorkflowConfig(stg.stage, cfg.workflow_name, cfgAgent, e.target.value, cfg.auto_trigger)
                                                 }
                                                 className={`${CONTROL_CLASS} text-xs`}
                                             >
-                                                {cfg.runner_agent === 'claude-code' ? (
-                                                    <>
-                                                        <option value="claude-opus-5">Claude Opus 5 (Default)</option>
-                                                        <option value="claude-fable">Claude Fable</option>
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <option value="gemini-3.6-flash-high">Gemini 3.6 Flash (High)</option>
-                                                        <option value="gemini-3.5-high">Gemini 3.5 (High)</option>
-                                                        <option value="gemini-3.5-medium">Gemini 3.5 (Medium)</option>
-                                                        <option value="gemini-3.5-low">Gemini 3.5 (Low)</option>
-                                                    </>
-                                                )}
+                                                {modelsForAgent(cfgAgent).map((opt) => (
+                                                    <option key={opt.id} value={opt.id}>{opt.label}</option>
+                                                ))}
                                             </select>
                                         </div>
                                     </div>

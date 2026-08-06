@@ -6,6 +6,7 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('./db');
 const { isDDL } = require('./prompt-generator');
 const { triggerWorkflowRun, runnerEvents, cancelAllRuns, TERMINAL_STATUSES } = require('./runner');
+const { DEFAULT_AGENT, defaultModelFor, isKnownModel, readRunnerAgent, readRunnerModel } = require('./model-catalog');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -657,13 +658,40 @@ app.put('/api/stories/:id', (req, res) => {
             if (statusResult.error) throw { status: 400, message: statusResult.error };
             const status = statusResult.value;
 
+            // The agent CLI is spawned with whatever sits in these two columns, so
+            // a retired model id would be persisted here and faithfully executed
+            // until someone read the failing run's log. Both fields are checked
+            // against the catalogue at this boundary; an omitted field keeps the
+            // stored value, which is why the readers take the existing row as the
+            // fallback rather than a literal default.
+            //
+            // The agent is resolved first because the model is validated against
+            // *it*, not against the union of every agent's models: storing a pair
+            // no single agent can run is what made the drawer show one model while
+            // the auto-trigger spawned another.
+            const agentResult = readRunnerAgent(body, 'assigned_agent', existing.assigned_agent || DEFAULT_AGENT);
+            if (agentResult.error) throw { status: 400, message: agentResult.error };
+            const assignedAgent = agentResult.value;
+
+            // The fallback is validated too, not just the supplied value. A stored
+            // model is carried across only when the resolved agent can actually run
+            // it — which keeps a deliberate non-default choice intact when the agent
+            // is unchanged, and drops the previous agent's model when it is not.
+            // Testing `provided(assigned_agent)` instead would reset the model
+            // whenever a client re-sent the agent it already had.
+            const modelFallback = isKnownModel(existing.assigned_model, assignedAgent)
+                ? existing.assigned_model
+                : defaultModelFor(assignedAgent);
+            const modelResult = readRunnerModel(body, 'assigned_model', modelFallback, assignedAgent);
+            if (modelResult.error) throw { status: 400, message: modelResult.error };
+
             const fields = {
                 assigned_persona: existing.assigned_persona,
                 title: existing.title,
                 user_story_text: existing.user_story_text,
                 acceptance_criteria: existing.acceptance_criteria,
-                assigned_agent: provided(body, 'assigned_agent') ? cleanText(body.assigned_agent) || 'antigravity' : (existing.assigned_agent || 'antigravity'),
-                assigned_model: provided(body, 'assigned_model') ? cleanText(body.assigned_model) || 'gemini-3.6-flash' : (existing.assigned_model || 'gemini-3.6-flash'),
+                assigned_agent: assignedAgent,
+                assigned_model: modelResult.value,
             };
             for (const key of ['assigned_persona', 'title', 'user_story_text', 'acceptance_criteria']) {
                 if (!provided(body, key)) continue;
@@ -699,12 +727,18 @@ app.put('/api/stories/:id', (req, res) => {
             const projectId = storyProjectId(updatedStory);
             const cfg = db.prepare('SELECT * FROM workflow_configs WHERE project_id = ? AND stage = ? AND auto_trigger = 1').get(projectId, updatedStory.status);
             if (cfg) {
+                // The story's own selection wins, but agent and model travel
+                // together: taking the agent from the story and the model from the
+                // stage config would pair two rows that were never validated
+                // against each other.
+                const runnerAgent = updatedStory.assigned_agent || cfg.runner_agent || DEFAULT_AGENT;
+                const storedModel = updatedStory.assigned_agent ? updatedStory.assigned_model : cfg.runner_model;
                 triggerWorkflowRun({
                     projectId,
                     storyId: updatedStory.id,
                     workflowName: cfg.workflow_name,
-                    runnerAgent: updatedStory.assigned_agent || cfg.runner_agent || 'antigravity',
-                    runnerModel: updatedStory.assigned_model || cfg.runner_model || 'gemini-3.6-flash',
+                    runnerAgent,
+                    runnerModel: storedModel || defaultModelFor(runnerAgent),
                 }).catch((e) => console.error('Failed auto-trigger workflow run:', e.message));
             }
         }
@@ -734,13 +768,25 @@ app.put('/api/workflow-configs', (req, res) => {
         const projectId = cleanText(body.project_id) || 'proj_myvibe';
         const stage = cleanText(body.stage);
         const workflow_name = cleanText(body.workflow_name);
-        const runner_agent = cleanText(body.runner_agent) || 'antigravity';
-        const runner_model = cleanText(body.runner_model) || 'gemini-3.6-flash';
         const auto_trigger = body.auto_trigger === false || body.auto_trigger === 0 ? 0 : 1;
 
         if (!stage || !workflow_name) {
             return sendErr(res, 400, 'stage and workflow_name are required non-empty strings');
         }
+
+        // A stage config is what the auto-trigger spawns unattended, so an agent
+        // or model the catalogue does not know is rejected before the upsert
+        // rather than discovered later in a failed run's log. Omitting either
+        // field still yields the documented defaults.
+        const agentResult = readRunnerAgent(body, 'runner_agent', DEFAULT_AGENT);
+        if (agentResult.error) return sendErr(res, 400, agentResult.error);
+        const runner_agent = agentResult.value;
+
+        // Narrowed to the agent this same request resolved, so a stage config can
+        // never pair an agent with a model belonging to a different family.
+        const modelResult = readRunnerModel(body, 'runner_model', defaultModelFor(runner_agent), runner_agent);
+        if (modelResult.error) return sendErr(res, 400, modelResult.error);
+        const runner_model = modelResult.value;
 
         const id = 'cfg_' + uuidv4().slice(0, 8);
         db.prepare(`
@@ -769,8 +815,25 @@ app.post('/api/stories/:id/run-workflow', async (req, res) => {
         if (!story) return sendErr(res, 404, 'Story not found');
 
         const workflowName = cleanText(body.workflow_name) || 'bmad-dev-story';
-        const runnerAgent = cleanText(body.runner_agent) || story.assigned_agent || 'antigravity';
-        const runnerModel = cleanText(body.runner_model) || story.assigned_model || 'gemini-3.6-flash';
+
+        // The agent is NOT checked against the catalogue here: any agent can be
+        // registered in the field through MYVIBE_RUNNER_<AGENT>_COMMAND, and this
+        // route is the one place a run is launched explicitly rather than by
+        // configuration, so an env-registered runner must stay launchable. The
+        // model is checked against that effective agent — a catalogued agent is
+        // narrowed to its own list, an env-registered one to the union, since
+        // nothing here knows which models its binary accepts.
+        // Same rule as the story PUT: the fallback is only usable if the effective
+        // agent can run it. Naming an agent in the body without a model would
+        // otherwise pair that agent with whatever the story last stored — and this
+        // is the route that actually spawns the process.
+        const runnerAgent = cleanText(body.runner_agent) || story.assigned_agent || DEFAULT_AGENT;
+        const modelFallback = isKnownModel(story.assigned_model, runnerAgent)
+            ? story.assigned_model
+            : defaultModelFor(runnerAgent);
+        const modelResult = readRunnerModel(body, 'runner_model', modelFallback, runnerAgent);
+        if (modelResult.error) return sendErr(res, 400, modelResult.error);
+        const runnerModel = modelResult.value;
         const projectId = storyProjectId(story);
 
         const run = await triggerWorkflowRun({

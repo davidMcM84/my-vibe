@@ -25,9 +25,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { v4: uuidv4 } = require('uuid');
 const db = require('./db');
+const { DEFAULT_AGENT, DEFAULT_MODEL, defaultModelFor } = require('./model-catalog');
 
-const DEFAULT_RUNNER_AGENT = 'antigravity';
-const DEFAULT_RUNNER_MODEL = 'gemini-3.6-flash';
+// Taken from shared/runner-catalog.json rather than retyped: the catalogue is
+// the single source of truth for agent and model ids, and a literal here would
+// be a second one that drifts the moment the default changes. The names stay —
+// other modules and the suite import them.
+const DEFAULT_RUNNER_AGENT = DEFAULT_AGENT;
+const DEFAULT_RUNNER_MODEL = DEFAULT_MODEL;
 const DEFAULT_WORKFLOW = 'bmad-dev-story';
 
 // A run is finished when it reaches one of these; the SSE route closes on them.
@@ -410,7 +415,8 @@ function killChild(child, sync = false) {
  * @param {string} params.storyId
  * @param {string} params.workflowName
  * @param {string} [params.runnerAgent='antigravity']
- * @param {string} [params.runnerModel='gemini-3.6-flash']
+ * @param {string} [params.runnerModel] omitted or blank resolves to the chosen
+ *   agent's own default, not the default agent's
  * @param {number} [params.timeoutMs]
  * @returns {Promise<object>} the workflow_runs record
  */
@@ -419,7 +425,10 @@ async function triggerWorkflowRun({
     storyId,
     workflowName,
     runnerAgent = DEFAULT_RUNNER_AGENT,
-    runnerModel = DEFAULT_RUNNER_MODEL,
+    // No destructuring default: substituting one here would resolve the model
+    // before the agent is known, pairing claude-code with a Gemini id whenever
+    // the caller omitted it. The agent-aware default is applied below.
+    runnerModel,
     timeoutMs,
 } = {}) {
     const story = db.prepare('SELECT * FROM stories WHERE id = ?').get(storyId);
@@ -429,7 +438,10 @@ async function triggerWorkflowRun({
 
     const workflow = cleanText(workflowName) || DEFAULT_WORKFLOW;
     const agent = normalizeAgent(runnerAgent);
-    const model = cleanText(runnerModel) || DEFAULT_RUNNER_MODEL;
+    // Defaulted against the agent that will run it, not against the default
+    // agent's model — `DEFAULT_RUNNER_MODEL` would pair claude-code with a Gemini
+    // id whenever a caller omitted the model.
+    const model = cleanText(runnerModel) || defaultModelFor(agent);
     const targetProject = projectId || story.project_id || 'proj_myvibe';
     const runId = 'run_' + uuidv4().slice(0, 8);
 

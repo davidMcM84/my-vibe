@@ -1,8 +1,25 @@
 import React, { useState, useEffect } from 'react';
 import { CheckCircle2, Clock, PlayCircle, AlertCircle, User, ChevronRight, Plus, CheckSquare, Square, Cpu, Play, Terminal, Sparkles } from 'lucide-react';
+import { AGENT_OPTIONS, modelsForAgent, defaultModelFor, resolveAgentId, resolveModelId } from '../runner-catalog.js';
 
-export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, onNewStoryClick }) {
-  const [selectedStory, setSelectedStory] = useState(null);
+/**
+ * @param {object}   props
+ * @param {Function} [props.onUpdateStoryAgentModel] Owner-supplied mutation. The
+ *   drawer must not PUT and patch a local copy: `stories` lives in App, and a
+ *   local patch left the parent array holding the value the page loaded with.
+ * @param {string}   [props.initialSelectedStoryId=null] Render seam. Effects
+ *   never run during server rendering, so without this the drawer would be
+ *   unreachable for the suite. The default preserves browser behaviour exactly —
+ *   the board always mounts with no story selected.
+ */
+export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, onNewStoryClick, onUpdateStoryAgentModel, initialSelectedStoryId = null }) {
+  // Only the *id* is held. Snapshotting the row itself is what made a selection
+  // go stale: the snapshot was patched locally, never reconciled, and reopening
+  // the drawer resurrected the old agent/model. Deriving the row from `stories`
+  // on every render means every read below — badge, selects, Run buttons — sees
+  // the same live row the rest of the dashboard does.
+  const [selectedStoryId, setSelectedStoryId] = useState(initialSelectedStoryId);
+  const selectedStory = stories.find((s) => s.id === selectedStoryId) || null;
   const [runs, setRuns] = useState([]);
   const [runningWorkflow, setRunningWorkflow] = useState(false);
 
@@ -21,46 +38,29 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
     paige: { label: '@paige (Docs)', color: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30' },
   };
 
-  const agentOptions = [
-    { id: 'antigravity', label: 'Antigravity' },
-    { id: 'claude-code', label: 'Claude Code' },
-    { id: 'custom', label: 'Custom Runner' },
-  ];
-
-  const agentModelsMap = {
-    antigravity: [
-      { id: 'gemini-3.6-flash-high', label: 'Gemini 3.6 Flash (High)' },
-      { id: 'gemini-3.5-high', label: 'Gemini 3.5 (High)' },
-      { id: 'gemini-3.5-medium', label: 'Gemini 3.5 (Medium)' },
-      { id: 'gemini-3.5-low', label: 'Gemini 3.5 (Low)' },
-    ],
-    'claude-code': [
-      { id: 'claude-opus-5', label: 'Claude Opus 5 (Default)' },
-      { id: 'claude-fable', label: 'Claude Fable' },
-    ],
-    custom: [
-      { id: 'gemini-3.6-flash-high', label: 'Gemini 3.6 Flash (High)' },
-      { id: 'gemini-3.5-high', label: 'Gemini 3.5 (High)' },
-      { id: 'claude-opus-5', label: 'Claude Opus 5' },
-      { id: 'claude-fable', label: 'Claude Fable' },
-    ]
-  };
-
-  const getAvailableModels = (agent) => {
-    return agentModelsMap[agent] || agentModelsMap.antigravity;
-  };
-
-  // Fetch workflow runs when selected story changes
+  // A selected row can vanish from under the drawer — the project was switched,
+  // or the story was deleted. `selectedStory` is null from that render on, so the
+  // drawer closes on its own, but the *id* would linger and keep `runs` showing
+  // a departed story's history. Dropping it puts the two back in step.
   useEffect(() => {
-    if (!selectedStory) {
+    if (selectedStoryId && !stories.some((s) => s.id === selectedStoryId)) {
+      setSelectedStoryId(null);
+    }
+  }, [stories, selectedStoryId]);
+
+  // Fetch workflow runs when the selected story changes. Keyed on the id, not
+  // the derived row: `stories` is replaced wholesale by every refresh, so a
+  // dependency on the row object would re-fetch on each unrelated poll.
+  useEffect(() => {
+    if (!selectedStoryId) {
       setRuns([]);
       return;
     }
-    fetch(`/api/stories/${selectedStory.id}/workflow-runs`)
+    fetch(`/api/stories/${selectedStoryId}/workflow-runs`)
       .then((res) => res.json())
       .then((data) => setRuns(Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : []))
       .catch((err) => console.error('Failed to load runs:', err));
-  }, [selectedStory]);
+  }, [selectedStoryId]);
 
   const handleRunWorkflow = async (storyId, workflowName, agent, model) => {
     setRunningWorkflow(true);
@@ -88,22 +88,19 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
     }
   };
 
-  const handleUpdateStoryAgentModel = async (storyId, agent, model) => {
-    try {
-      await fetch(`/api/stories/${storyId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          assigned_agent: agent,
-          assigned_model: model,
-        }),
-      });
-      if (selectedStory && selectedStory.id === storyId) {
-        setSelectedStory({ ...selectedStory, assigned_agent: agent, assigned_model: model });
-      }
-    } catch (err) {
-      console.error('Failed to update agent/model:', err);
+  // The owner performs the PUT and re-reads `stories`; this component holds no
+  // copy of the row to patch, so there is nothing here that can fall behind.
+  const applyAgentModel = (storyId, agent, model) => {
+    if (typeof onUpdateStoryAgentModel === 'function') {
+      onUpdateStoryAgentModel(storyId, agent, model);
+      return;
     }
+    // The selects still move — they are uncontrolled the moment nothing persists
+    // — so an unwired parent looks exactly like a working one until the next
+    // refresh reverts the choice. Say so rather than dropping the change.
+    console.warn(
+      `KanbanTab: no onUpdateStoryAgentModel prop, so ${agent}/${model} was not persisted for story ${storyId}`
+    );
   };
 
   return (
@@ -151,13 +148,17 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
               <div className="space-y-3 flex-1 overflow-y-auto">
                 {colStories.map((story) => {
                   const persona = personaBadges[story.assigned_persona] || { label: `@${story.assigned_persona || 'agent'}`, color: 'bg-slate-800 text-slate-300' };
-                  const agentName = story.assigned_agent || 'antigravity';
-                  const modelName = story.assigned_model || (agentName === 'claude-code' ? 'claude-opus-5' : 'gemini-3.6-flash-high');
+                  // A row can still hold a retired id (written before the API
+                  // validated it, or by the SQL console). Resolving through the
+                  // catalogue means the badge shows, and the Run button spawns,
+                  // the model that will actually execute.
+                  const agentName = resolveAgentId(story.assigned_agent);
+                  const modelName = resolveModelId(story.assigned_model, agentName);
 
                   return (
                     <div
                       key={story.id}
-                      onClick={() => setSelectedStory(story)}
+                      onClick={() => setSelectedStoryId(story.id)}
                       className="glass-panel p-4 rounded-xl border border-slate-800 hover:border-indigo-500/40 cursor-pointer transition-all space-y-3 group"
                     >
                       {/* Story Header */}
@@ -237,8 +238,15 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
         })}
       </div>
 
-      {/* Story Detail Drawer / Modal */}
-      {selectedStory && (
+      {/* Story Detail Drawer / Modal. Everything below reads `selectedStory`,
+          which is derived from `stories` on every render — the drawer therefore
+          shows whatever the last refresh returned, not what was on screen when
+          it was first opened. */}
+      {selectedStory && (() => {
+        const selectedAgent = resolveAgentId(selectedStory.assigned_agent);
+        const selectedModel = resolveModelId(selectedStory.assigned_model, selectedAgent);
+
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
           <div className="glass-panel w-full max-w-3xl rounded-2xl border border-indigo-500/30 p-6 space-y-5 max-h-[90vh] overflow-y-auto shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-4">
@@ -249,7 +257,7 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
                 <h3 className="text-lg font-bold text-white">{selectedStory.title}</h3>
               </div>
               <button
-                onClick={() => setSelectedStory(null)}
+                onClick={() => setSelectedStoryId(null)}
                 className="text-slate-400 hover:text-white text-lg font-bold cursor-pointer"
               >
                 ✕
@@ -282,16 +290,16 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
                   <div>
                     <label className="block text-slate-400 mb-1 font-medium">Assigned Agent</label>
                     <select
-                      value={selectedStory.assigned_agent || 'antigravity'}
+                      value={selectedAgent}
                       onChange={(e) => {
+                        // Switching agents carries the model with it, so the
+                        // pair is always one the new agent can actually run.
                         const agent = e.target.value;
-                        const models = getAvailableModels(agent);
-                        const defaultModel = models[0]?.id || 'gemini-3.6-flash-high';
-                        handleUpdateStoryAgentModel(selectedStory.id, agent, defaultModel);
+                        applyAgentModel(selectedStory.id, agent, defaultModelFor(agent));
                       }}
                       className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-slate-200 focus:border-indigo-500"
                     >
-                      {agentOptions.map((opt) => (
+                      {AGENT_OPTIONS.map((opt) => (
                         <option key={opt.id} value={opt.id}>{opt.label}</option>
                       ))}
                     </select>
@@ -300,15 +308,11 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
                   <div>
                     <label className="block text-slate-400 mb-1 font-medium">Target Model</label>
                     <select
-                      value={selectedStory.assigned_model || (selectedStory.assigned_agent === 'claude-code' ? 'claude-opus-5' : 'gemini-3.6-flash-high')}
-                      onChange={(e) => {
-                        const model = e.target.value;
-                        const agent = selectedStory.assigned_agent || 'antigravity';
-                        handleUpdateStoryAgentModel(selectedStory.id, agent, model);
-                      }}
+                      value={selectedModel}
+                      onChange={(e) => applyAgentModel(selectedStory.id, selectedAgent, e.target.value)}
                       className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-slate-200 focus:border-indigo-500"
                     >
-                      {getAvailableModels(selectedStory.assigned_agent || 'antigravity').map((opt) => (
+                      {modelsForAgent(selectedAgent).map((opt) => (
                         <option key={opt.id} value={opt.id}>{opt.label}</option>
                       ))}
                     </select>
@@ -340,14 +344,14 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
                   </h4>
                   <div className="flex gap-2">
                     <button
-                      onClick={() => handleRunWorkflow(selectedStory.id, 'bmad-dev-story', selectedStory.assigned_agent || 'antigravity', selectedStory.assigned_model || 'gemini-3.6-flash')}
+                      onClick={() => handleRunWorkflow(selectedStory.id, 'bmad-dev-story', selectedAgent, selectedModel)}
                       disabled={runningWorkflow}
                       className="px-3 py-1 rounded bg-indigo-600 text-white font-semibold text-[11px] hover:bg-indigo-500 cursor-pointer disabled:opacity-50"
                     >
                       Run /bmad-dev-story
                     </button>
                     <button
-                      onClick={() => handleRunWorkflow(selectedStory.id, 'bmad-code-review', selectedStory.assigned_agent || 'antigravity', selectedStory.assigned_model || 'gemini-3.6-flash')}
+                      onClick={() => handleRunWorkflow(selectedStory.id, 'bmad-code-review', selectedAgent, selectedModel)}
                       disabled={runningWorkflow}
                       className="px-3 py-1 rounded bg-amber-600 text-white font-semibold text-[11px] hover:bg-amber-500 cursor-pointer disabled:opacity-50"
                     >
@@ -381,7 +385,7 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
             <div className="flex items-center justify-between pt-4 border-t border-slate-800">
               <span className="text-xs text-slate-500">ID: {selectedStory.id}</span>
               <button
-                onClick={() => setSelectedStory(null)}
+                onClick={() => setSelectedStoryId(null)}
                 className="px-4 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold text-xs hover:bg-indigo-500 cursor-pointer"
               >
                 Close Drawer
@@ -389,7 +393,8 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

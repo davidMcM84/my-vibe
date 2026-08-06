@@ -1,0 +1,39 @@
+{
+  "$comment": "Single source of truth for the runner agents and the models each one may be pointed at. Consumed unchanged by the CJS server (server/model-catalog.js) and by the Vite/ESM dashboard (src/runner-catalog.js) — JSON is the one format both halves read natively, so no agent id, model id, label or default is ever re-typed as a literal anywhere else. Adding, removing or renaming an entry here changes what the API accepts and what the startup repair considers valid, so it is a product decision, not a refactor.",
+  "defaultAgent": "antigravity",
+  "agents": [
+    {
+      "id": "antigravity",
+      "label": "Antigravity",
+      "defaultModel": "gemini-3.6-flash",
+      "models": [
+        { "id": "gemini-3.6-flash", "label": "Gemini 3.6 Flash (Default)" },
+        { "id": "gemini-3.6-flash-high", "label": "Gemini 3.6 Flash (High)" },
+        { "id": "gemini-3.5-high", "label": "Gemini 3.5 (High)" },
+        { "id": "gemini-3.5-medium", "label": "Gemini 3.5 (Medium)" },
+        { "id": "gemini-3.5-low", "label": "Gemini 3.5 (Low)" }
+      ]
+    },
+    {
+      "id": "claude-code",
+      "label": "Claude Code",
+      "defaultModel": "claude-opus-5",
+      "models": [
+        { "id": "claude-opus-5", "label": "Claude Opus 5 (Default)" },
+        { "id": "claude-fable-5", "label": "Claude Fable 5" }
+      ]
+    },
+    {
+      "id": "custom",
+      "label": "Custom Runner",
+      "defaultModel": "gemini-3.6-flash",
+      "models": [
+        { "id": "gemini-3.6-flash", "label": "Gemini 3.6 Flash (Default)" },
+        { "id": "gemini-3.6-flash-high", "label": "Gemini 3.6 Flash (High)" },
+        { "id": "gemini-3.5-high", "label": "Gemini 3.5 (High)" },
+        { "id": "claude-opus-5", "label": "Claude Opus 5" },
+        { "id": "claude-fable-5", "label": "Claude Fable 5" }
+      ]
+    }
+  ]
+}

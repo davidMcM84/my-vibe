@@ -266,6 +266,34 @@ describe('AC #1: triggerWorkflowRun starts a background process and returns imme
         assert.equal(after, before, 'a rejected trigger must not leave a run row behind');
     });
 
+    test('a blank model defaults to the chosen agent\'s own default, not the default agent\'s', async (t) => {
+        // The runner is deliberately agnostic about which models exist, but the
+        // one thing it does decide is what to record when the caller supplies
+        // nothing. Defaulting to the module-level DEFAULT_RUNNER_MODEL there
+        // paired claude-code with a Gemini id, which the claude CLI exits 1 on.
+        // MYVIBE_RUNNER_DISABLED keeps this from spawning a real, billable agent
+        // on a machine where the claude CLI happens to be installed; the run row
+        // is still written before that check, so it records what would have run.
+        process.env.MYVIBE_RUNNER_DISABLED = '1';
+        t.after(() => { delete process.env.MYVIBE_RUNNER_DISABLED; });
+
+        const run = await runner.triggerWorkflowRun({
+            projectId, storyId, workflowName: 'bmad-dev-story', runnerAgent: 'claude-code', runnerModel: '',
+        });
+
+        assert.equal(run.runner_agent, 'claude-code');
+        assert.equal(run.runner_model, 'claude-opus-5', "the default must be resolved per-agent");
+        assert.notEqual(run.runner_model, 'gemini-3.6-flash', 'the default agent\'s model must not leak onto another family');
+        assert.equal(readRun(run.id).runner_model, 'claude-opus-5', 'and the persisted row must agree');
+
+        // The same call for the default agent still yields its own default, so
+        // this is per-agent resolution rather than a claude-shaped special case.
+        const other = await runner.triggerWorkflowRun({
+            projectId, storyId, workflowName: 'bmad-dev-story', runnerAgent: 'antigravity', runnerModel: '   ',
+        });
+        assert.equal(other.runner_model, 'gemini-3.6-flash');
+    });
+
     test('all three BMAD workflows are runnable', async () => {
         for (const workflowName of ['bmad-create-story', 'bmad-dev-story', 'bmad-code-review']) {
             const run = await runner.triggerWorkflowRun({
@@ -544,7 +572,11 @@ describe('AC #2: GET /api/workflow-runs/:id/stream pushes logs live', () => {
         const res = await fetch(`${baseUrl}/api/stories/${storyId}/run-workflow`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ workflow_name: 'bmad-dev-story', runner_agent: agent, runner_model: 'm1' }),
+            // The HTTP boundary validates the model against shared/runner-catalog.json,
+            // so this case carries a catalogued id. The direct triggerWorkflowRun
+            // cases above keep using arbitrary strings on purpose — the runner
+            // itself must stay agnostic about which models exist.
+            body: JSON.stringify({ workflow_name: 'bmad-dev-story', runner_agent: agent, runner_model: 'gemini-3.6-flash' }),
         });
         assert.equal(res.status, 201);
         const json = await res.json();

@@ -2,6 +2,15 @@ const Database = require('better-sqlite3');
 const path = require('path');
 const fs = require('fs');
 const { generateMasterPrompt } = require('./prompt-generator');
+const { isKnownAgent, isKnownModel, defaultModelFor, DEFAULT_AGENT } = require('./model-catalog');
+
+// The catalogue's ids are charset-validated where they are loaded, but the DDL
+// below interpolates them rather than binding them, so the escape happens here
+// too: a literal's safety must be visible at the point it is written, not rest
+// on a validator in another module.
+function sqlLiteral(value) {
+    return `'${String(value).replace(/'/g, "''")}'`;
+}
 
 // Resolve .vibe relative to the invoking directory (AD-1): `npx myvibe init`
 // must scaffold the database inside the user's project, not the package install dir.
@@ -164,8 +173,14 @@ function initDb() {
             project_id TEXT NOT NULL,
             stage TEXT NOT NULL,
             workflow_name TEXT NOT NULL,
-            runner_agent TEXT DEFAULT 'antigravity',
-            runner_model TEXT DEFAULT 'gemini-3.6-flash',
+            -- Interpolated from shared/runner-catalog.json so a database created
+            -- by this build starts with a default the API would accept. It says
+            -- nothing about an existing database: CREATE TABLE IF NOT EXISTS
+            -- never rewrites a table that is already there, so an older column
+            -- default survives untouched. repairRunnerSelections() below is what
+            -- brings the stored *values* back in line on every boot.
+            runner_agent TEXT DEFAULT ${sqlLiteral(DEFAULT_AGENT)},
+            runner_model TEXT DEFAULT ${sqlLiteral(defaultModelFor(DEFAULT_AGENT))},
             auto_trigger INTEGER DEFAULT 1,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -196,14 +211,24 @@ function initDb() {
         db.exec("ALTER TABLE stories ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE CASCADE");
         db.exec("UPDATE stories SET project_id = (SELECT project_id FROM epics WHERE epics.id = stories.epic_id)");
     }
+    // Both defaults come from the catalogue rather than being retyped here — and,
+    // like the ones above, they only apply to a column this build adds: a
+    // database that already has the column keeps whatever default it was created
+    // with, which is why the repair below works on values rather than defaults.
     const hasAssignedAgent = storiesColumns.some(c => c.name === 'assigned_agent');
     if (!hasAssignedAgent) {
-        db.exec("ALTER TABLE stories ADD COLUMN assigned_agent TEXT DEFAULT 'antigravity'");
+        db.exec(`ALTER TABLE stories ADD COLUMN assigned_agent TEXT DEFAULT ${sqlLiteral(DEFAULT_AGENT)}`);
     }
     const hasAssignedModel = storiesColumns.some(c => c.name === 'assigned_model');
     if (!hasAssignedModel) {
-        db.exec("ALTER TABLE stories ADD COLUMN assigned_model TEXT DEFAULT 'gemini-3.6-flash'");
+        db.exec(`ALTER TABLE stories ADD COLUMN assigned_model TEXT DEFAULT ${sqlLiteral(defaultModelFor(DEFAULT_AGENT))}`);
     }
+
+    // Runs are only validated at the HTTP boundary, so a database written before
+    // that guard existed can still hold a retired id (`claude-3-5-sonnet`) that
+    // the agent CLI rejects on every attempt. Repair those rows once the columns
+    // are guaranteed to exist, and before anything is seeded or served.
+    repairRunnerSelections();
 
     // Compound Multi-Tenant Indexes for Fast, Isolated Querying
     db.exec(`
@@ -237,6 +262,77 @@ function initDb() {
     regeneratePromptBridge(db);
 }
 
+// The columns that name a runner agent and the model it is launched with. Every
+// one of these is spawned as-is by server/runner.js, which is why an unknown
+// value is worth rewriting rather than tolerating.
+//
+// `workflow_runs` is deliberately absent: it is the audit trail, and a failed
+// run must keep the exact model string it was spawned with or the log stops
+// explaining itself.
+const RUNNER_SELECTION_COLUMNS = [
+    { table: 'stories', agentCol: 'assigned_agent', modelCol: 'assigned_model' },
+    { table: 'workflow_configs', agentCol: 'runner_agent', modelCol: 'runner_model' },
+];
+
+/**
+ * Rewrites stored agent/model values the catalogue does not know to that
+ * agent's default.
+ *
+ * Idempotent by construction: a row is only written when the repaired pair
+ * differs from what is already stored, so the second boot after a repair issues
+ * no UPDATE at all. `updated_at` is left alone for the same reason — a
+ * maintenance rewrite is not a user edit and must not reorder anything sorted
+ * by it. Rows whose value is NULL or blank are untouched: an unset column means
+ * "use the caller's default", which every read path already handles.
+ *
+ * The whole sweep runs in one transaction: a boot interrupted midway would
+ * otherwise leave some rows repaired and others not, which is the one state
+ * nothing downstream is written to expect.
+ *
+ * Every rewrite is announced on stdout. The repair changes configuration the
+ * user chose, and every other mutation in this codebase leaves an audit entry;
+ * a console line is the strongest trace available here, because the repair runs
+ * before seeding and a persona_logs row needs a project to exist.
+ */
+function repairRunnerSelections() {
+    db.transaction(() => {
+        for (const { table, agentCol, modelCol } of RUNNER_SELECTION_COLUMNS) {
+            const rows = db.prepare(`SELECT id, ${agentCol} AS agent, ${modelCol} AS model FROM ${table}`).all();
+            const update = db.prepare(`UPDATE ${table} SET ${agentCol} = ?, ${modelCol} = ? WHERE id = ?`);
+
+            for (const row of rows) {
+                const storedAgent = typeof row.agent === 'string' && row.agent.trim() !== '' ? row.agent : null;
+                const storedModel = typeof row.model === 'string' && row.model.trim() !== '' ? row.model : null;
+
+                // A value the catalogue accepts is still rewritten to its
+                // canonical form: the API stores agents lowercased and models
+                // trimmed, so ' Antigravity ' must not persist in a shape no
+                // write path could ever produce. Model ids stay case-sensitive —
+                // they are handed to the CLI verbatim.
+                const agent = storedAgent === null ? null
+                    : isKnownAgent(storedAgent) ? storedAgent.trim().toLowerCase()
+                    : DEFAULT_AGENT;
+                // An unknown model is replaced with the default of the agent that
+                // will actually run it — the repaired agent, not the retired one —
+                // and "unknown" is judged against that agent's own list, exactly
+                // as the API and the dashboard judge it.
+                const forAgent = agent || DEFAULT_AGENT;
+                const model = storedModel === null ? null
+                    : isKnownModel(storedModel, forAgent) ? storedModel.trim()
+                    : defaultModelFor(forAgent);
+
+                if (agent === storedAgent && model === storedModel) continue;
+                update.run(agent, model, row.id);
+                console.log(
+                    `🔧 Repaired runner selection: ${table}.${row.id} ` +
+                    `${JSON.stringify(storedAgent)}/${JSON.stringify(storedModel)} → ` +
+                    `${JSON.stringify(agent)}/${JSON.stringify(model)}`
+                );
+            }
+        }
+    })();
+}
+
 // AD-3 (Master Prompt Bridge): MYVIBE.md is generated dynamically from the
 // live SQLite schema by server/prompt-generator.js. This wrapper exists for
 // explicit trigger calls (REST DDL hooks, CLI) and for back-compat with the
@@ -259,8 +355,10 @@ const DEFAULT_WORKFLOW_CONFIGS = [
     { id: 'cfg_2', stage: 'IN_PROGRESS', workflow_name: 'bmad-dev-story' },
     { id: 'cfg_3', stage: 'IN_REVIEW', workflow_name: 'bmad-code-review' },
 ];
-const DEFAULT_RUNNER_AGENT = 'antigravity';
-const DEFAULT_RUNNER_MODEL = 'gemini-3.6-flash';
+// Taken from the catalogue rather than retyped, so a seeded config can never
+// describe an execution the API would now reject.
+const DEFAULT_RUNNER_AGENT = DEFAULT_AGENT;
+const DEFAULT_RUNNER_MODEL = defaultModelFor(DEFAULT_AGENT);
 
 function seedWorkflowConfigs(projectId = 'proj_myvibe') {
     const insert = db.prepare(`

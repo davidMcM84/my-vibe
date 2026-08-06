@@ -173,6 +173,34 @@ export default function App({ initialLoading = true }) {
     }
   };
 
+  // The Kanban drawer used to PUT the agent/model change and patch its own copy
+  // of the story, leaving this array — the one every surface reads — holding the
+  // value the page loaded with. Routing the mutation through the owner instead
+  // means the refresh that follows is what redraws the drawer, so a selection
+  // cannot go stale and reopening the drawer cannot resurrect the old model.
+  const handleUpdateStoryAgentModel = async (storyId, agent, model) => {
+    try {
+      const res = await fetch(`/api/stories/${storyId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigned_agent: agent, assigned_model: model }),
+      });
+      if (res.ok) {
+        refreshData();
+      } else {
+        // The API rejects any id outside shared/runner-catalog.json, and any
+        // model outside the selected agent's own list; refreshing on a 400 would
+        // paint the stale row back over the failure in silence. The server's own
+        // message is what names the offending field, so it is what gets logged —
+        // the same convention createEntity follows below.
+        const body = await res.json().catch(() => null);
+        console.error('Failed to update story agent/model:', (body && body.error) || `HTTP ${res.status}`);
+      }
+    } catch (err) {
+      console.error('Failed to update story agent/model:', err);
+    }
+  };
+
   // All three creation handlers share one plumbing path, so the "refresh only
   // on success" rule is stated once and tested once. A rejected mutation logs
   // the server's own message rather than failing silently.
@@ -273,6 +301,7 @@ export default function App({ initialLoading = true }) {
               <KanbanTab
                 stories={stories}
                 onUpdateStoryStatus={handleUpdateStoryStatus}
+                onUpdateStoryAgentModel={handleUpdateStoryAgentModel}
                 onNewStoryClick={() => setActiveTab('epics')}
               />
             )}
