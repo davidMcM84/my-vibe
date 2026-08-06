@@ -1323,7 +1323,10 @@ function startServer(cwd, port) {
     return new Promise(async (resolve, reject) => {
         const proc = spawn(process.execPath, [SERVER_MODULE], {
             cwd,
-            env: { ...process.env, PORT: String(port) },
+            // STORY-302: a story status change auto-triggers a real agent CLI. A
+            // regression run must never launch one, so the runner is disabled here;
+            // test/workflow-runner.test.js exercises execution for real.
+            env: { ...process.env, PORT: String(port), MYVIBE_RUNNER_DISABLED: '1' },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         let stderr = '';

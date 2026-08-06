@@ -5,7 +5,7 @@ const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
 const db = require('./db');
 const { isDDL } = require('./prompt-generator');
-const { triggerWorkflowRun } = require('./runner');
+const { triggerWorkflowRun, runnerEvents, cancelAllRuns, TERMINAL_STATUSES } = require('./runner');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -797,6 +797,117 @@ app.get('/api/stories/:id/workflow-runs', (req, res) => {
     }
 });
 
+// STORY-302: a single run, for clients that poll or need to re-sync after the
+// stream drops. Same envelope as every other entity route.
+app.get('/api/workflow-runs/:id', (req, res) => {
+    try {
+        const run = db.prepare('SELECT * FROM workflow_runs WHERE id = ?').get(req.params.id);
+        if (!run) return sendErr(res, 404, 'Workflow run not found');
+        sendOk(res, run);
+    } catch (err) {
+        sendErr(res, 500, err.message);
+    }
+});
+
+// STORY-302 (AC #2): live agent output over Server-Sent Events.
+//
+// Event sequence: one `snapshot` carrying the run row and everything logged so
+// far, then a `log` per chunk the agent emits, then a single `status` when the
+// run finishes — at which point the server ends the response. A client that
+// connects after the run is already over still gets snapshot + status, so the
+// same code path serves live and historical runs.
+//
+// Subscribing before reading the snapshot would risk delivering a chunk ahead
+// of the snapshot it belongs to; subscribing after would risk losing one in the
+// gap. Listeners are therefore attached first and buffered until the snapshot
+// has gone out.
+app.get('/api/workflow-runs/:id/stream', (req, res) => {
+    const { id } = req.params;
+
+    let exists;
+    try {
+        exists = db.prepare('SELECT 1 FROM workflow_runs WHERE id = ?').get(id);
+    } catch (err) {
+        return sendErr(res, 500, err.message);
+    }
+    if (!exists) return sendErr(res, 404, 'Workflow run not found');
+
+    res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        // Tells any reverse proxy in front of us not to buffer the stream
+        'X-Accel-Buffering': 'no',
+    });
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+    let ready = false;
+    let closed = false;
+    let statusSent = false;
+    const pending = [];
+
+    function write(event, data) {
+        if (closed) return;
+        if (event === 'status') statusSent = true;
+        // JSON on a single data: line, so a chunk containing newlines can never
+        // be mistaken for an event boundary
+        try {
+            res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        } catch (e) {
+            teardown();
+        }
+    }
+
+    function push(event, data) {
+        if (ready) write(event, data);
+        else pending.push([event, data]);
+    }
+
+    const onLog = (e) => {
+        if (e.runId === id) push('log', { runId: id, chunk: e.chunk });
+    };
+    const onStatus = (e) => {
+        if (e.runId !== id) return;
+        push('status', { runId: id, status: e.status, run: e.run });
+        if (ready) teardown();
+    };
+
+    function teardown() {
+        if (closed) return;
+        closed = true;
+        clearInterval(heartbeat);
+        runnerEvents.off('log', onLog);
+        runnerEvents.off('status', onStatus);
+        try { res.end(); } catch (e) { /* client stream already closed */ }
+    }
+
+    // Keeps intermediaries from reaping an idle connection during a long run
+    const heartbeat = setInterval(() => {
+        if (!closed) {
+            try { res.write(': ping\n\n'); } catch (e) { teardown(); }
+        }
+    }, 15000);
+    heartbeat.unref();
+
+    req.on('close', teardown);
+    req.on('error', teardown);
+
+    runnerEvents.on('log', onLog);
+    runnerEvents.on('status', onStatus);
+
+    const run = db.prepare('SELECT * FROM workflow_runs WHERE id = ?').get(id);
+    write('snapshot', run);
+    ready = true;
+    for (const [event, data] of pending) write(event, data);
+    pending.length = 0;
+
+    // Already finished — either before we subscribed, or while we were flushing
+    if (!statusSent && run && TERMINAL_STATUSES.includes(run.status)) {
+        write('status', { runId: id, status: run.status, run });
+    }
+    if (statusSent) teardown();
+});
+
 // --- 5. TASKS ---
 app.get('/api/stories/:storyId/tasks', (req, res) => {
     try {
@@ -1285,6 +1396,15 @@ server.on('error', (err) => {
 });
 
 // Process Cleanups
-process.on('exit', cleanupPidFile);
-process.on('SIGINT', () => { cleanupPidFile(); process.exit(0); });
-process.on('SIGTERM', () => { cleanupPidFile(); process.exit(0); });
+//
+// STORY-302: agent processes are children of this server. Exiting without
+// terminating them would leave a headless CLI running against the project with
+// nothing left to record its output.
+function shutdown() {
+    try { cancelAllRuns({ sync: true }); } catch (e) { /* nothing live */ }
+    cleanupPidFile();
+}
+
+process.on('exit', shutdown);
+process.on('SIGINT', () => { shutdown(); process.exit(0); });
+process.on('SIGTERM', () => { shutdown(); process.exit(0); });

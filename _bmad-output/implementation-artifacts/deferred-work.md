@@ -216,3 +216,21 @@
   summary: Only `proj_myvibe` ever gets default workflow configs — a project scaffolded through the UI starts with an empty automation map.
   evidence: `seedWorkflowConfigs()` in `server/db.js` runs once at `initDb()` and hard-codes `proj_myvibe`; neither `POST /api/projects` nor `POST /api/projects/init` calls it. Confirmed against the live database, where `proj_abba53d7` ("Schema Check") holds a single hand-written `IN_PROGRESS` row and the other four scaffolded projects hold none, so the status-change auto-trigger at `server/index.js:700` never fires for them. AC #1 contracts seeding of the tables, not per-project defaults, so seeding on project creation would have exceeded this story. Calling `seedWorkflowConfigs(projectId)` from the project-creation routes is the fix, and it is a product decision whether a new project should inherit the BMAD stage map or opt in.
 
+
+## Deferred from: development of STORY-302 Background Workflow Execution Engine & Runner (2026-08-06)
+
+- source_spec: `STORY-302` (project DB `.vibe/project.db`, epic_03 / sprint_01 — no markdown spec file)
+  summary: The default `antigravity` argument template is unverified against a real Antigravity CLI installation.
+  evidence: `RUNNER_AGENTS` in `server/runner.js` ships `antigravity -p --model {model}`, mirroring the `claude -p` shape, because no Antigravity CLI is installed on this machine to check its flags or whether it reads a prompt from stdin at all. The Claude Code entry is verified in shape (`claude -p` reads stdin, `--model` selects the model); the Antigravity one is a guess. It is deliberately not blocking — `MYVIBE_RUNNER_ANTIGRAVITY_COMMAND` / `_ARGS` override both without a code change, and an unknown agent's error message names the variables — but the shipped default should be confirmed against a real install and corrected in the table.
+
+- source_spec: `STORY-302` (project DB `.vibe/project.db`, epic_03 / sprint_01 — no markdown spec file)
+  summary: `workflow_runs.logs` is an unbounded TEXT column and `GET /api/stories/:id/workflow-runs` returns up to 20 of them in full.
+  evidence: A headless agent session can emit megabytes of transcript, and every chunk is appended to a single column with `logs = logs || ?`. The runs list endpoint then selects `*` for the 20 most recent rows, so one story with a few long runs can return a very large JSON body — and the SSE snapshot event carries a whole log in one frame. AC #2 contracts real-time capture, not retention policy, so truncation was out of scope. A cap with head/tail elision, a separate `workflow_run_logs` append table, or simply omitting `logs` from the list projection would each resolve it; which one depends on what STORY-304's log viewer wants to render.
+
+- source_spec: `STORY-302` (project DB `.vibe/project.db`, epic_03 / sprint_01 — no markdown spec file)
+  summary: A running workflow can be cancelled from the engine but not over REST.
+  evidence: `cancelWorkflowRun(runId)` and `cancelAllRuns()` are exported from `server/runner.js` and are wired into server shutdown, but no route exposes them, so a user who auto-triggers a 30-minute agent run by dragging a Kanban card can only wait for the timeout or kill the server. AC #1 and #2 name execution and logging only, so adding a route would have exceeded the story. `DELETE /api/workflow-runs/:id` is the obvious shape and belongs with STORY-304's runner UI, where there is a button to attach it to.
+
+- source_spec: `STORY-302` (project DB `.vibe/project.db`, epic_03 / sprint_01 — no markdown spec file)
+  summary: The `logs & sql :: the maximum page a caller can request stays bounded` flake logged under STORY-301 recurred, once in three full runs.
+  evidence: Same test, same cause — `test/logs-sql-surfaces.test.js:1267` asserts a wall-clock render ceiling while `node --test` runs every suite concurrently. It passed 82/82 in isolation and passed in two of three consecutive `npm test` runs during this story; nothing in STORY-302 touches that render path. Re-recorded here only so the ledger shows it is still open, not as a new finding — the fix proposed under STORY-301 (measure it in a serial pass, or assert relative cost against a baseline render) still applies.
