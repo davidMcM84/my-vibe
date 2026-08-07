@@ -26,6 +26,11 @@ const PORT = 4100 + (process.pid % 90);
 // (runner-model-catalog) are taken, and `npm test` runs every file concurrently,
 // so a shared band would EADDRINUSE whenever two pids are congruent mod 90.
 const PORT_LANE_DROP = 4200 + (process.pid % 90);
+// STORY-303's per-lane workflow assertions need seeded configs too, and they
+// re-point IN_REVIEW at the end, so they get a third server rather than
+// depending on where the lane-drop block left its own. 4500 is the next free
+// band above 4400 (runner-model-catalog).
+const PORT_TRIGGERS = 4500 + (process.pid % 90);
 
 // The lifecycle stages the scaffolder must map to BMAD workflows (AC #1)
 const SEEDED_STAGES = {
@@ -539,5 +544,151 @@ describe('a story dropped into Ready for Dev does not auto-run a workflow', () =
         assert.strictEqual(status, 200);
 
         assert.strictEqual(await runCount(), before + 1, 'In Progress keeps auto-triggering, so the gate is per-stage');
+    });
+});
+
+// --- STORY-303 AC #2: the lane decides WHICH workflow runs -------------------
+//
+// The block above proves *that* a lane auto-runs by counting rows, which is a
+// weaker claim than the AC makes: In Progress must run `/bmad-dev-story` and In
+// Review must run `/bmad-code-review`. A count cannot tell the two apart, so a
+// seed that gave both lanes the same workflow — or that swapped them — would
+// satisfy every assertion in this file up to here. These read the workflow_name
+// off the run the move actually created.
+//
+// Each move is asserted against the run rows that appeared *since* the previous
+// move rather than against the whole history, because the story walks the lanes
+// in sequence and carries its earlier runs with it.
+describe('STORY-303: the lane a card is dropped into decides which workflow runs', () => {
+    let dir, child, base, storyId;
+
+    async function api(method, route, body) {
+        const opts = { method };
+        if (body !== undefined) {
+            opts.headers = { 'Content-Type': 'application/json' };
+            opts.body = JSON.stringify(body);
+        }
+        const res = await fetch(`${base}${route}`, opts);
+        return { status: res.status, body: await res.json() };
+    }
+
+    const runs = async () => (await api('GET', `/api/stories/${storyId}/workflow-runs`)).body.data;
+
+    /**
+     * The workflow names of the runs one lane move spawned.
+     *
+     * The auto-trigger is deliberately fire-and-forget — the handler does not
+     * await `triggerWorkflowRun`, so `PUT /api/stories/:id` answers before the
+     * run row is written. Reading the list straight after the response is
+     * therefore a race in both directions: it can miss the run this move caused,
+     * or catch the *previous* move's run landing late and attribute it here. So
+     * the read waits for the row to appear, then waits a little longer to prove
+     * nothing else follows it — an unexpected second run is a real failure and
+     * must not be polled away.
+     *
+     * Every move is diffed against the ids seen before it rather than against a
+     * count, because the story walks the lanes in sequence and carries its
+     * earlier runs with it.
+     */
+    async function spawnedBy(move) {
+        const before = await runs();
+        const seen = new Set(before.map((r) => r.id));
+
+        const { status, body } = await api('PUT', `/api/stories/${storyId}`, { status: move });
+        // The server's own error is carried into the message: a bare
+        // "500 !== 200" names neither the failing statement nor the lane.
+        assert.strictEqual(status, 200, `moving the card to ${move} must succeed, got ${status}: ${JSON.stringify(body)}`);
+
+        const fresh = (list) => list.filter((r) => !seen.has(r.id));
+        const deadline = Date.now() + 5000;
+        let after = await runs();
+        while (fresh(after).length === 0 && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 50));
+            after = await runs();
+        }
+        assert.ok(
+            fresh(after).length > 0,
+            `moving the card to ${move} recorded no workflow run within 5s`
+        );
+
+        // Settle: give a straggler the chance to show up so that "exactly one
+        // run, and it is this one" is an assertion rather than a lucky read.
+        await new Promise((r) => setTimeout(r, 250));
+        after = await runs();
+        assert.ok(after.length >= before.length, 'runs must never be removed by a move');
+        return fresh(after).map((r) => r.workflow_name);
+    }
+
+    before(async () => {
+        dir = freshDir();
+        const started = await startServer(dir, PORT_TRIGGERS);
+        child = started.proc;
+        base = started.url;
+
+        const { body } = await api('GET', '/api/stories');
+        // STORY-101 seeds as DONE, so every move below is a genuine lane change.
+        storyId = body.data.find((s) => s.story_key === 'STORY-101').id;
+    });
+
+    after(async () => {
+        await stopServer(child);
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+    });
+
+    test('moving a card to In Progress runs /bmad-dev-story', async () => {
+        assert.deepStrictEqual(
+            await spawnedBy('IN_PROGRESS'),
+            ['bmad-dev-story'],
+            'In Progress must auto-run exactly the dev-story workflow, once'
+        );
+    });
+
+    test('moving a card to In Review runs /bmad-code-review', async () => {
+        assert.deepStrictEqual(
+            await spawnedBy('IN_REVIEW'),
+            ['bmad-code-review'],
+            'In Review must auto-run the review workflow — not the dev workflow again'
+        );
+    });
+
+    // The two lanes are asserted separately above; this is the claim that they
+    // are not the same lane wearing two names.
+    //
+    // The reset move goes through `spawnedBy` rather than a bare PUT precisely
+    // because Backlog auto-runs too: its `bmad-create-story` has to be observed
+    // and accounted for here, or it arrives late and is misread as something the
+    // In Progress move spawned.
+    test('the two lanes spawn different workflows across a full walk', async () => {
+        assert.deepStrictEqual(await spawnedBy('BACKLOG'), ['bmad-create-story'], 'the reset move is itself an auto-run lane');
+
+        const dev = await spawnedBy('IN_PROGRESS');
+        const review = await spawnedBy('IN_REVIEW');
+
+        assert.deepStrictEqual(dev, ['bmad-dev-story']);
+        assert.deepStrictEqual(review, ['bmad-code-review']);
+        assert.notDeepStrictEqual(dev, review, 'the dev and review lanes must not run the same workflow');
+    });
+
+    // The auto-trigger reads `workflow_configs`, so re-pointing a lane through
+    // the API must change what a drop into it runs. Without this, the seed and
+    // the trigger could agree by coincidence — both hardcoded — and the
+    // configuration surface would be decorative.
+    //
+    // This is the last test in the block by design: it leaves IN_REVIEW pointed
+    // somewhere else, so anything added after it would inherit that.
+    test('re-pointing a lane through the API changes what a drop into it runs', async () => {
+        await spawnedBy('BACKLOG');
+
+        const { status } = await api('PUT', '/api/workflow-configs', {
+            stage: 'IN_REVIEW',
+            workflow_name: 'bmad-review-edge-case-hunter',
+        });
+        assert.strictEqual(status, 200, 're-pointing the lane must succeed');
+
+        assert.deepStrictEqual(
+            await spawnedBy('IN_REVIEW'),
+            ['bmad-review-edge-case-hunter'],
+            'the trigger must dispatch the configured workflow, not a hardcoded one'
+        );
     });
 });

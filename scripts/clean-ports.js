@@ -2,9 +2,15 @@ const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
-const ports = [3000, 3001];
+const ports = process.env.CLEAN_PORTS
+  ? process.env.CLEAN_PORTS.split(',').map(p => parseInt(p.trim(), 10)).filter(Boolean)
+  : [3000, 3001];
 
-console.log('🔍 Checking for existing MyVibe instances on ports 3000 and 3001...');
+console.log(`🔍 Checking for existing MyVibe instances on ports ${ports.join(' and ')}...`);
+
+const excludePids = new Set([String(process.pid)]);
+if (process.ppid) excludePids.add(String(process.ppid));
+if (process.env.MYVIBE_SERVER_PID) excludePids.add(String(process.env.MYVIBE_SERVER_PID));
 
 function killPortWindows(port) {
   try {
@@ -20,7 +26,7 @@ function killPortWindows(port) {
         const localAddress = parts[1] || '';
         if (!localAddress.endsWith(`:${port}`)) continue;
         const pid = (parts[parts.length - 1] || '').trim();
-        if (pid && pid !== '0' && parseInt(pid) !== process.pid) {
+        if (pid && pid !== '0' && !excludePids.has(pid)) {
           pids.add(pid);
         }
       }
@@ -67,8 +73,12 @@ ports.forEach(port => {
 const pidPath = path.join(process.cwd(), '.vibe', 'server.pid');
 if (fs.existsSync(pidPath)) {
   try {
-    fs.unlinkSync(pidPath);
+    const activePid = fs.readFileSync(pidPath, 'utf-8').trim();
+    if (!excludePids.has(activePid)) {
+      fs.unlinkSync(pidPath);
+    }
   } catch (e) {}
 }
 
-console.log('✅ Port check complete. Ports 3000 & 3001 are clear.\n');
+console.log(`✅ Port check complete. Ports ${ports.join(' & ')} are clear.\n`);
+

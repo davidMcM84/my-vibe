@@ -23,7 +23,9 @@ development_status:
   3-4-bmad-workflows-runner-and-master-prompt-inspector-surfaces: done
   3-5-real-time-persona-log-inspector-and-interactive-sql-console-surfaces: done
   3-6-project-scaffolding-modal-surface: done
-  story-303-vibe-kanban-agent-model-badges-and-status-triggers: ready-for-dev
+  story-303-vibe-kanban-agent-model-badges-and-status-triggers: done
+  story-304-story-drawer-runner-selector-and-live-log-viewer: done
+  story-705-filter-by-project: done
   epic-4: in-progress
   4-1-4-column-drag-and-drop-kanban-board-ui: in-progress
   4-2-real-time-status-mutation-and-velocity-sync: in-progress

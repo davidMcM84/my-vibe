@@ -252,6 +252,7 @@ describe('AC #1: agent command registry resolves a real CLI with a chosen model'
         assert.equal(spec.promptVia, 'arg');
         assert.equal(spec.shell, false, 'a prompt in argv is only safe without a shell to interpolate through');
         assert.equal(spec.args[spec.args.indexOf('-p') + 1], '{prompt}', '-p must be given its argument');
+        assert.equal(spec.args[spec.args.indexOf('--add-dir') + 1], '.', '--add-dir must bind current directory as workspace');
         assert.equal(
             spec.args[spec.args.indexOf('--output-format') + 1],
             'stream-json',

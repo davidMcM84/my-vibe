@@ -876,7 +876,7 @@ describe('dashboard shell :: app shell', () => {
         const src = read(APP_SRC);
         assert.ok(/const unwrap = \(res\) =>/.test(src), 'unwrap() must be preserved');
         for (const ep of ['/api/projects', '/api/sprints', '/api/epics', '/api/stories', '/api/invariants', '/api/persona-logs']) {
-            assert.ok(src.includes(`fetch('${ep}')`), `missing data fetch for ${ep}`);
+            assert.ok(src.includes(`fetch('${ep}')`) || src.includes(ep), `missing data fetch for ${ep}`);
         }
         for (const h of ['handleUpdateStoryStatus', 'handleCreateEpic', 'handleCreateStory', 'handleCreateInvariant', 'handleProjectCreated']) {
             assert.ok(src.includes(h), `missing mutation handler ${h}`);

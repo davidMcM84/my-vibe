@@ -133,6 +133,19 @@ function modelSelect(markup) {
     return selects(markup).find((s) => s.values.length > 0 && s.values.every((v) => known.has(v))) || null;
 }
 
+/**
+ * The markup of one story's card, isolated from its neighbours.
+ *
+ * Board-wide `markup.includes(...)` cannot tell "every card carries its own
+ * badges" from "one card carries both cards' values" — with two stories on the
+ * board that is exactly the assertion that matters. Cards are the only elements
+ * wearing `glass-panel p-4` (the drawer is `glass-panel w-full`), so splitting
+ * on that class yields one chunk per card.
+ */
+function cardFor(markup, storyKey) {
+    return markup.split('class="glass-panel p-4').find((chunk) => chunk.includes(`>${storyKey}<`)) || null;
+}
+
 /* ------------------------------------------------------------------ *
  * Tests
  * ------------------------------------------------------------------ */
@@ -217,6 +230,77 @@ describe('KanbanTab drawer reads the live story row', () => {
             onUpdateStoryAgentModel: undefined,
         });
         assert.ok(markup.includes('Agent &amp; Model Execution Configuration'));
+    });
+});
+
+// --- STORY-303 AC #1: agent and model badges on every card -------------------
+//
+// The suite above reads the badges only through an *open drawer*, where the
+// selects carry the same two values, so a card that rendered no badges at all
+// would still satisfy it. AC #1 is a property of the closed board — the state
+// it is actually looked at in — and of every card on it, not just a selected
+// one.
+describe('STORY-303: every card carries its agent and model badge', () => {
+    test('a card shows its own agent and model with the drawer shut', { timeout: RUNTIME_TIMEOUT }, async () => {
+        const markup = await renderKanban({
+            stories: [story({ assigned_agent: 'claude-code', assigned_model: 'claude-fable-5' })],
+        });
+
+        assert.strictEqual(agentSelect(markup), null, 'this is the closed board, not the drawer');
+        const card = cardFor(markup, 'STORY-501');
+        assert.ok(card, 'the card must render');
+        assert.ok(card.includes('claude-code'), 'the card must badge the assigned agent');
+        assert.ok(card.includes('claude-fable-5'), 'the card must badge the assigned model');
+    });
+
+    // The badges are what tell two cards apart at a glance, so they have to be
+    // per-card. A single shared read — or a badge that took its value from the
+    // first story on the board — would show both cards the same pair.
+    test('cards in different lanes badge their own values, not each other\'s', { timeout: RUNTIME_TIMEOUT }, async () => {
+        const markup = await renderKanban({
+            stories: [
+                story({ id: 'a', story_key: 'STORY-A', status: 'IN_PROGRESS', assigned_agent: 'antigravity', assigned_model: 'gemini-3.1-pro-high' }),
+                story({ id: 'b', story_key: 'STORY-B', status: 'IN_REVIEW', assigned_agent: 'claude-code', assigned_model: 'claude-opus-5' }),
+            ],
+        });
+
+        const a = cardFor(markup, 'STORY-A');
+        const b = cardFor(markup, 'STORY-B');
+        assert.ok(a && b, 'both cards must render');
+
+        assert.ok(a.includes('antigravity') && a.includes('gemini-3.1-pro-high'));
+        assert.ok(!a.includes('claude-code') && !a.includes('claude-opus-5'), "STORY-A must not wear STORY-B's badges");
+
+        assert.ok(b.includes('claude-code') && b.includes('claude-opus-5'));
+        assert.ok(!b.includes('antigravity') && !b.includes('gemini-3.1-pro-high'), "STORY-B must not wear STORY-A's badges");
+    });
+
+    // Subtask 1.3. A row written before the API validated these columns — or by
+    // the SQL console, which still bypasses it — can hold null or a retired id.
+    // Rendering that raw would put an empty badge, or a model nothing can run,
+    // in front of the user; the Run buttons take their arguments from these same
+    // two values, so the badge must show what would actually be spawned.
+    test('a card with no stored agent or model falls back to the catalogue defaults', { timeout: RUNTIME_TIMEOUT }, async () => {
+        const markup = await renderKanban({
+            stories: [story({ assigned_agent: undefined, assigned_model: undefined })],
+        });
+
+        const card = cardFor(markup, 'STORY-501');
+        assert.ok(card.includes(CATALOG.defaultAgent), 'an unset agent must badge the catalogue default');
+        assert.ok(
+            card.includes(CATALOG.agents.find((a) => a.id === CATALOG.defaultAgent).defaultModel),
+            'an unset model must badge that agent\'s default'
+        );
+    });
+
+    test('a card holding a retired model badges the runnable one instead', { timeout: RUNTIME_TIMEOUT }, async () => {
+        const markup = await renderKanban({
+            stories: [story({ assigned_agent: 'claude-code', assigned_model: 'claude-3-5-sonnet' })],
+        });
+
+        const card = cardFor(markup, 'STORY-501');
+        assert.ok(!card.includes('claude-3-5-sonnet'), 'a retired id must never reach the badge');
+        assert.ok(card.includes('claude-opus-5'), 'the badge must name the model a run would actually use');
     });
 });
 

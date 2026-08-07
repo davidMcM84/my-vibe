@@ -116,6 +116,36 @@ function defaultModelFor(agentId) {
     return (agent || AGENT_BY_ID.get(DEFAULT_AGENT)).defaultModel;
 }
 
+/**
+ * A stored agent id, or the default when the row holds nothing the catalogue
+ * knows. The exact counterpart of `resolveAgentId` in src/runner-catalog.js.
+ *
+ * `isKnownAgent` answers whether a value may be *accepted*; these two answer
+ * what a value already sitting in the database *means*. The distinction matters
+ * because the two are not always the same code path: an HTTP mutation validates
+ * what it is given and rejects the rest, while a row written by /api/sql — which
+ * seeded invariant inv_2 actively tells agents to do — reaches a reader
+ * unchecked. Every such reader, on both halves of the app, must land on the same
+ * pair, or the board renders one agent while the runner spawns another.
+ */
+function resolveAgentId(value) {
+    const agent = AGENT_BY_ID.get(String(value || '').trim().toLowerCase());
+    return (agent || AGENT_BY_ID.get(DEFAULT_AGENT)).id;
+}
+
+/**
+ * A stored model id, or the resolved agent's default when the row holds a
+ * retired id or one belonging to a different family. Mirrors `resolveModelId` in
+ * src/runner-catalog.js, including its narrowing to the agent's own list — a
+ * cross-family pair is what makes a card read `antigravity / gemini-3.6-flash-high`
+ * while the CLI is launched with `--model claude-opus-5`.
+ */
+function resolveModelId(value, agentId) {
+    const agent = AGENT_BY_ID.get(resolveAgentId(agentId));
+    const id = typeof value === 'string' ? value.trim() : '';
+    return agent.models.some((m) => m.id === id) ? id : agent.defaultModel;
+}
+
 // Trimmed value, or null when the field is absent, blank, or not a string.
 // Duplicated from server/index.js rather than imported: this module is also
 // required by server/db.js, and db.js must not pull the whole Express app in.
@@ -180,6 +210,8 @@ module.exports = {
     isKnownModel,
     modelsFor,
     defaultModelFor,
+    resolveAgentId,
+    resolveModelId,
     readRunnerAgent,
     readRunnerModel,
 };
