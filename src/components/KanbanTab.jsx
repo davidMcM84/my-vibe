@@ -3,6 +3,14 @@ import { CheckCircle2, Clock, PlayCircle, AlertCircle, User, ChevronRight, Plus,
 import { AGENT_OPTIONS, modelsForAgent, defaultModelFor, resolveAgentId, resolveModelId } from '../runner-catalog.js';
 import { STATUS_OPTIONS, resolveStatus, labelFor, adjacentStatus, statusChange } from '../story-statuses.js';
 import { resolveStoryPriority } from '../story-priority.js';
+import { resolveRunIndicator, indexRunActivity, mergeRunActivity, isTerminalRunStatus } from '../run-indicator.js';
+
+// STORY-708: how often the board asks which stories still have an agent on
+// them. The read is five columns per story that has ever run, so polling it
+// while something is live is cheap; once nothing is active there is nothing to
+// animate and the interval backs off rather than keeping a tab busy forever.
+const ACTIVE_POLL_MS = 3000;
+const IDLE_POLL_MS = 15000;
 
 /**
  * @param {object}   props
@@ -13,8 +21,13 @@ import { resolveStoryPriority } from '../story-priority.js';
  *   never run during server rendering, so without this the drawer would be
  *   unreachable for the suite. The default preserves browser behaviour exactly —
  *   the board always mounts with no story selected.
+ * @param {object}   [props.initialRunActivity=null] Render seam, matching
+ *   `initialSelectedStoryId`. The run dots are kept current by a poll, and a
+ *   poll is an effect, so without this the polled state would be unassertable
+ *   outside a browser. The default preserves browser behaviour exactly — the
+ *   board mounts knowing only what GET /api/stories projected onto the rows.
  */
-export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, onNewStoryClick, onUpdateStoryAgentModel, initialSelectedStoryId = null }) {
+export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, onNewStoryClick, onUpdateStoryAgentModel, initialSelectedStoryId = null, initialRunActivity = null }) {
   // Only the *id* is held. Snapshotting the row itself is what made a selection
   // go stale: the snapshot was patched locally, never reconciled, and reopening
   // the drawer resurrected the old agent/model. Deriving the row from `stories`
@@ -26,6 +39,13 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
   const [selectedRunId, setSelectedRunId] = useState(null);
   const [runningWorkflow, setRunningWorkflow] = useState(false);
   const logContainerRef = useRef(null);
+
+  // STORY-708: the freshest answer to "which stories have an agent on them",
+  // keyed by story id. GET /api/stories already projects that state onto every
+  // row, so this holds only what has changed *since* the board was loaded —
+  // which is why an unmentioned story keeps its projected state rather than
+  // being blanked (see mergeRunActivity).
+  const [runActivity, setRunActivity] = useState(initialRunActivity || {});
 
   // Which card is in the air, and which lane it is currently over. `draggingId`
   // is not merely cosmetic: Firefox exposes nothing readable from `dataTransfer`
@@ -73,6 +93,51 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
       setSelectedStoryId(null);
     }
   }, [stories, selectedStoryId]);
+
+  // Which project the board is showing, resolved exactly the way the API does
+  // (`stories.project_id` when set, the parent epic's otherwise). Scoping the
+  // poll keeps it from carrying every other project's runs across the wire; a
+  // board with nothing on it has no project to name and asks unscoped.
+  const boardProjectId = stories.reduce(
+    (found, s) => found || s.project_id || s.epic_project_id || null,
+    null
+  );
+
+  // STORY-708 (AC #1): keep the dots current while an agent works.
+  //
+  // The drawer's SSE stream is per-run and only exists while a run is selected;
+  // the board needs every card at once, including the cards of stories nobody
+  // has opened. A single indexed read, polled fast while something is live and
+  // slowly when nothing is, covers that without a second stream.
+  const anyRunActive = stories.some((s) => resolveRunIndicator(mergeRunActivity(s, runActivity)).active);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    let cancelled = false;
+    const route = boardProjectId
+      ? `/api/story-run-activity?project_id=${encodeURIComponent(boardProjectId)}`
+      : '/api/story-run-activity';
+
+    const poll = () => {
+      fetch(route)
+        .then((res) => res.json())
+        .then((data) => {
+          if (cancelled) return;
+          // Merged rather than replaced: the answer omits stories that have
+          // never run, and a run this board has just launched can reach the
+          // client (through handleRunWorkflow) before it reaches the table.
+          setRunActivity((current) => ({ ...current, ...indexRunActivity(data?.data ?? data) }));
+        })
+        .catch((err) => console.error('Failed to poll run activity:', err));
+    };
+
+    poll();
+    const timer = setInterval(poll, anyRunActive ? ACTIVE_POLL_MS : IDLE_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [boardProjectId, anyRunActive]);
 
   // Fetch workflow runs when the selected story changes. Keyed on the id, not
   // the derived row: `stories` is replaced wholesale by every refresh, so a
@@ -133,7 +198,40 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
                 : r
             )
           );
-          if (['COMPLETED', 'FAILED', 'CANCELLED'].includes(payload.status)) {
+          // STORY-708: the drawer already knows this run ended, so the card
+          // behind it repaints now instead of waiting out the poll interval.
+          // Only the *latest* run may rewrite the card's headline state — an
+          // older run of the same story finishing must not relabel a newer one.
+          // The count is decremented rather than zeroed because a story can
+          // have a second agent still working (run-workflow can be pressed
+          // twice); the next poll is what reconciles either way.
+          const terminal = isTerminalRunStatus(payload.status);
+          setRunActivity((current) => {
+            const known = current[activeRun.story_id] || {};
+            const isLatest = !known.latest_run_id || known.latest_run_id === selectedRunId;
+            const previous = Number.isFinite(parseInt(known.active_run_count, 10))
+              ? parseInt(known.active_run_count, 10)
+              : 1;
+            return {
+              ...current,
+              [activeRun.story_id]: {
+                ...known,
+                story_id: activeRun.story_id,
+                ...(isLatest
+                  ? {
+                      latest_run_id: selectedRunId,
+                      latest_run_status: payload.status,
+                      latest_run_workflow: activeRun.workflow_name,
+                    }
+                  : {}),
+                active_run_count: terminal ? Math.max(previous - 1, 0) : Math.max(previous, 1),
+              },
+            };
+          });
+
+          // The catalogue, not a hand-kept literal list, decides when there is
+          // nothing left to stream.
+          if (terminal) {
             es.close();
           }
         }
@@ -174,6 +272,22 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
       const data = await res.json();
       const newRun = data?.data || data;
       if (newRun && newRun.id) {
+        // STORY-708 (AC #1): the card starts glowing on the press, not on the
+        // next poll. This is the one moment the client legitimately knows
+        // something the projection does not yet.
+        setRunActivity((current) => ({
+          ...current,
+          [storyId]: {
+            ...(current[storyId] || {}),
+            story_id: storyId,
+            latest_run_id: newRun.id,
+            latest_run_status: newRun.status || 'RUNNING',
+            latest_run_workflow: newRun.workflow_name || workflowName,
+            latest_run_at: newRun.created_at || null,
+            active_run_count: (parseInt((current[storyId] || {}).active_run_count, 10) || 0) + 1,
+          },
+        }));
+
         // Refresh runs list and select the newly created run
         const runsRes = await fetch(`/api/stories/${storyId}/workflow-runs`);
         const runsData = await runsRes.json();
@@ -335,6 +449,13 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
                   const cardKey = story.story_key || story.id;
                   const isDragging = draggingId === story.id;
 
+                  // STORY-708: what the card says about the agent on it. The
+                  // poll is merged over the projection GET /api/stories painted
+                  // the row with, so the dot is the fresher of the two answers;
+                  // a story that has never run resolves to `idle` and draws
+                  // nothing at all.
+                  const runDot = resolveRunIndicator(mergeRunActivity(story, runActivity));
+
                   return (
                     <div
                       key={story.id}
@@ -353,6 +474,19 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
                           <span className="px-2 py-0.5 text-[11px] font-mono font-bold bg-indigo-500/10 text-indigo-400 rounded">
                             {story.story_key}
                           </span>
+                          {/* The run dot. Colour alone would put this out of
+                              reach of a screen reader, so the state is also
+                              spelled out in the label; `data-run-state` is what
+                              makes it inspectable outside a browser. */}
+                          {runDot.visible && (
+                            <span
+                              data-run-state={runDot.state}
+                              data-run-story={story.id}
+                              aria-label={`${cardKey}: ${runDot.label}`}
+                              title={`${cardKey}: ${runDot.label}`}
+                              className={`inline-block w-2.5 h-2.5 rounded-full border ${runDot.dotClass}`}
+                            />
+                          )}
                         </span>
                         <span className={`px-2 py-0.5 text-[10px] font-mono font-semibold rounded border ${persona.color}`}>
                           {persona.label}

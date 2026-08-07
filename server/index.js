@@ -8,6 +8,7 @@ const { isDDL } = require('./prompt-generator');
 const { triggerWorkflowRun, runnerEvents, cancelAllRuns, hasActiveRuns, TERMINAL_STATUSES } = require('./runner');
 const { DEFAULT_AGENT, defaultModelFor, isKnownModel, resolveAgentId, resolveModelId, readRunnerAgent, readRunnerModel } = require('./model-catalog');
 const { STATUS_IDS, DEFAULT_STATUS, normalizeStatus } = require('./story-statuses');
+const { RUN_ACTIVITY_SQL } = require('./run-status');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -37,12 +38,25 @@ function projectExists(id) {
     return !!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(id);
 }
 
-// Express turns a repeated query key (?limit=1&limit=2) into an array and a
-// bracketed key (?limit[x]=1) into an object. Silently picking one of the values
-// would quietly answer a different question than the one asked, so both are
-// reported as client errors. Returns { value } (null when absent or blank) or { error }.
+// Express turns a repeated query key (?limit=1&limit=2) into an array and, under
+// the extended parser, a bracketed key (?limit[x]=1) into an object. Silently
+// picking one of the values would quietly answer a different question than the
+// one asked, so both are reported as client errors.
+//
+// The installed Express (5) defaults to the plain `querystring` parser, under
+// which `?limit[]=1` arrives as a *separate key* — the literal `limit[]` —
+// rather than as an array under `limit`. That form would otherwise slip past
+// every check below and read as "the caller named no filter at all", turning a
+// request that was trying to narrow an answer into the unscoped whole-table one.
+// It is therefore matched by name and rejected the same way, which keeps the
+// guard true of both parsers instead of only whichever one is installed.
+//
+// Returns { value } (null when absent or blank) or { error }.
 function readQueryParam(query, key) {
-    if (!query || !Object.prototype.hasOwnProperty.call(query, key)) return { value: null };
+    if (!query) return { value: null };
+    const bracketed = Object.keys(query).find((name) => name !== key && name.replace(/\[[^\]]*\]$/, '') === key);
+    if (bracketed) return { error: `Query parameter '${key}' must be a single string value` };
+    if (!Object.prototype.hasOwnProperty.call(query, key)) return { value: null };
     const raw = query[key];
     if (Array.isArray(raw)) return { error: `Query parameter '${key}' may only be supplied once` };
     if (typeof raw !== 'string') return { error: `Query parameter '${key}' must be a single string value` };
@@ -175,11 +189,19 @@ app.get('/api/health', (req, res) => {
     }
 });
 
+function formatProject(row) {
+    if (!row || typeof row !== 'object') return row;
+    return {
+        ...row,
+        directory: row.directory || process.cwd(),
+    };
+}
+
 // --- 1. PROJECTS ---
 app.get('/api/projects', (req, res) => {
     try {
         const projects = db.prepare('SELECT * FROM projects ORDER BY created_at DESC').all();
-        sendOk(res, projects);
+        sendOk(res, projects.map(formatProject));
     } catch (err) {
         sendErr(res, 500, err.message);
     }
@@ -591,11 +613,23 @@ app.get('/api/stories', (req, res) => {
         // board can drop a closed epic's cards (STORY-706 AC #2) from the same
         // response. An orphan's epic columns are all null, and a null
         // `epic_status` reads as active, so orphans keep listing.
+        // STORY-708: the board's run dot is projected here rather than fetched
+        // per card. `ra` is one windowed pass over workflow_runs (see
+        // RUN_ACTIVITY_SQL) carrying the newest run *and* how many of the
+        // story's runs are still live, so the first paint of the Kanban board
+        // already knows which cards have an agent on them. LEFT JOIN because a
+        // story that has never run must still list — it arrives with a null
+        // status, and COALESCE turns the absent count into the 0 the dot reads
+        // as "no dot at all" rather than a null the client has to defend
+        // against.
         const stories = db.prepare(`
             SELECT s.*, e.epic_key, e.title as epic_title, e.project_id as epic_project_id,
-                   e.priority as epic_priority, e.status as epic_status
+                   e.priority as epic_priority, e.status as epic_status,
+                   ra.latest_run_id, ra.latest_run_status, ra.latest_run_workflow, ra.latest_run_at,
+                   COALESCE(ra.active_run_count, 0) AS active_run_count
             FROM stories s
             LEFT JOIN epics e ON s.epic_id = e.id
+            LEFT JOIN (${RUN_ACTIVITY_SQL}) ra ON ra.story_id = s.id
             ${where}
             ORDER BY s.created_at ASC
         `).all(...params);
@@ -941,6 +975,40 @@ app.get('/api/stories/:id/workflow-runs', (req, res) => {
         const { id } = req.params;
         const runs = db.prepare('SELECT * FROM workflow_runs WHERE story_id = ? ORDER BY created_at DESC LIMIT 20').all(id);
         sendOk(res, runs);
+    } catch (err) {
+        sendErr(res, 500, err.message);
+    }
+});
+
+// STORY-708: every story's background-run state in one read.
+//
+// The drawer's /api/stories/:id/workflow-runs answers for one story and carries
+// whole run rows including their logs; the board needs the opposite — five
+// columns for every card, cheap enough to poll while an agent works. The same
+// projection GET /api/stories paints the first frame with, without the story
+// payload, so the poll costs a fraction of a board refresh.
+//
+// Rows are only returned for stories that have actually run: a story with no
+// runs is absent rather than a null row, which is what lets the client treat
+// "not in this answer" as "no dot" without a second list to diff against.
+app.get('/api/story-run-activity', (req, res) => {
+    try {
+        // Scoped the same way /api/stories is, through the same COALESCE, so
+        // the poll and the board can never disagree about which project a story
+        // belongs to. An unscoped read still answers the whole table.
+        const project = readQueryParam(req.query, 'project_id');
+        if (project.error) return sendErr(res, 400, project.error);
+
+        const activity = project.value
+            ? db.prepare(`
+                SELECT ra.* FROM (${RUN_ACTIVITY_SQL}) ra
+                JOIN stories s ON s.id = ra.story_id
+                LEFT JOIN epics e ON s.epic_id = e.id
+                WHERE COALESCE(s.project_id, e.project_id) = ?
+            `).all(project.value)
+            : db.prepare(`SELECT ra.* FROM (${RUN_ACTIVITY_SQL}) ra`).all();
+
+        sendOk(res, activity);
     } catch (err) {
         sendErr(res, 500, err.message);
     }

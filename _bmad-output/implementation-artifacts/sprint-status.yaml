@@ -34,4 +34,7 @@ development_status:
   story-702-cli-project-initialization-command-myvibe-init: review
   epic-4940: in-progress
   story-706-ability-to-close-epics: review
-  story-708-kanban-notification-icons: in-progress
+  story-708-kanban-notification-icons: review
+  story-710-theme-selection: done
+  story-714-project-information: ready-for-dev
+
