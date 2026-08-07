@@ -132,6 +132,7 @@ const RUNNER_AGENTS = Object.freeze({
         command: 'agy',
         args: Object.freeze([
             '-p', '{prompt}',
+            '--add-dir', '.',
             '--model', '{model}',
             '--output-format', 'stream-json',
             '--dangerously-skip-permissions',
@@ -180,6 +181,20 @@ function isEnabledFlag(value) {
     if (!text) return false;
     return !['0', 'false', 'no', 'off'].includes(text.toLowerCase());
 }
+
+/** Clean up any workflow runs left in RUNNING status from a previous process. */
+function repairOrphanedRuns() {
+    try {
+        db.prepare(`
+            UPDATE workflow_runs
+            SET status = 'FAILED',
+                logs = COALESCE(logs, '') || ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE status = 'RUNNING'
+        `).run(`${stamp()} Run marked as FAILED due to process restart/termination.\n`);
+    } catch (e) {}
+}
+repairOrphanedRuns();
 
 /** 'claude-code' -> 'CLAUDE_CODE', the infix of its environment overrides. */
 function envKey(agent) {
@@ -376,7 +391,8 @@ function resolveRunnerCommand(agentName, model, { commandOverride, timeoutMs } =
     // after this pass, so the directive is never measured against SAFE_ARG (it
     // is prose, and would always fail) and never merged into a longer argv
     // entry (which is what would make it shell-interpolable).
-    const args = template.map((arg) => interpolateArg(arg, { model, agent, timeout }));
+    const cliModel = (agent === 'claude-code' && model === 'claude-opus-5') ? 'opus' : model;
+    const args = template.map((arg) => interpolateArg(arg, { model: cliModel, agent, timeout }));
 
     const resolved = resolveExecutable(command);
     if (!resolved) {
@@ -824,11 +840,16 @@ function activeRunIds() {
     return [...activeRuns.keys()];
 }
 
+function hasActiveRuns() {
+    return activeRuns.size > 0;
+}
+
 module.exports = {
     triggerWorkflowRun,
     cancelWorkflowRun,
     cancelAllRuns,
     activeRunIds,
+    hasActiveRuns,
     runnerEvents,
     resolveRunnerCommand,
     resolveExecutable,
@@ -839,3 +860,4 @@ module.exports = {
     DEFAULT_RUNNER_AGENT,
     DEFAULT_RUNNER_MODEL,
 };
+

@@ -1,5 +1,5 @@
 ---
-title: 'Fix Story Termination on Server File Changes'
+title: 'Fix Story Termination on Server & Repository File Changes'
 type: 'bugfix'
 created: '2026-08-06'
 status: 'done'
@@ -12,73 +12,74 @@ context: []
 
 ## Intent
 
-**Problem:** Background story workflow runs (`agy` / `claude` child processes) are terminated unexpectedly whenever files are edited during development because `nodemon` monitors the entire root repository and restarts `server/index.js`, firing process exit hooks that cancel active runs.
+**Problem:** Background story workflow runs (`agy` / `claude` child processes) are terminated unexpectedly during development with `Run marked as FAILED due to process restart/termination` because `nodemon` ignorer globs (`src/*`, `_bmad-output/*`, etc.) fail to recursively match nested file edits, and server code changes in `server/` trigger immediate restarts that kill active agent processes.
 
-**Approach:** Scope `nodemon` file watching to the `server/` directory using a root `nodemon.json` configuration with strict ignore rules for runtime outputs (`_bmad-output/`, `.vibe/`, `src/`, `test/`, `.agent/`, `*.db`), update `package.json` script, and refine signal handling in `server/index.js`.
+**Approach:** Upgrade `nodemon.json` to use recursive glob ignores (`src/**`, `_bmad-output/**`, etc.), extend nodemon shutdown timeout, and implement deferred restart signal handling in `server/index.js` so server reboots wait until active workflow runs complete.
 
 ## Boundaries & Constraints
 
-**Always:** Ensure nodemon ignores all files generated or modified by background story runners, database operations, or frontend vite builds.
+**Always:** Ensure nodemon ignores all nested file changes in non-server directories (`_bmad-output`, `src`, `.vibe`, `.agent`, `.agents`, `.bmad-loop`, `dist`, `test`, `docs`), and ensure active background runs are protected from premature SIGUSR2 shutdown.
 
 **Ask First:** Any changes that alter the public API endpoints or runner process model.
 
-**Never:** Allow nodemon to watch `_bmad-output/`, `.vibe/`, `src/`, or database files.
+**Never:** Terminate active child processes when a restart signal is received due to a file modification while a workflow run is in progress.
 
 ## I/O & Edge-Case Matrix
 
 | Scenario | Input / State | Expected Output / Behavior | Error Handling |
 |----------|--------------|---------------------------|----------------|
-| File edit in `src/` or `_bmad-output/` | Story edits frontend code or spec files | `nodemon` ignores the change; backend server and story runner remain active | N/A |
-| DB write to `.vibe/project.db` | Background run writes logs or mutations | `nodemon` ignores `.vibe/` and `.db` changes; process does not restart | N/A |
-| Server code edit in `server/` | Developer manually edits server code | `nodemon` restarts server gracefully | Active runs are cancelled cleanly on server shutdown |
+| File edit in `src/components/*` or `_bmad-output/implementation-artifacts/*` | Background story agent edits nested UI or artifact files | `nodemon` ignores recursive file changes; server and active story runner remain active | N/A |
+| DB write to `.vibe/project.db` | Background run writes logs or mutations | `nodemon` ignores `.vibe/**` and `.db` changes; process does not restart | N/A |
+| Server code edit in `server/` while active run exists | Agent or developer edits server source code during active run | Server logs restart deferral, sets pending restart flag, and waits for run completion before rebooting | N/A |
+| Server code edit in `server/` with no active run | Developer edits server source code when idle | `nodemon` restarts server immediately | N/A |
 
 </frozen-after-approval>
 
 ## Code Map
 
-- `nodemon.json` -- Defines watch target (`server`) and ignore patterns for output directories, DB files, and client assets.
-- `package.json` -- Specifies `nodemon --config nodemon.json server/index.js` for the server script.
-- `server/index.js` -- Process exit and signal handling for server shutdown and SIGUSR2/SIGTERM/SIGINT.
-- `test/server-startup.test.js` -- Tests verifying `nodemon.json` configuration and server startup behavior.
+- `nodemon.json` -- Defines watch target (`server`), recursive ignore patterns (`src/**`, `_bmad-output/**`, `.vibe/**`, etc.), and `timeout: 1800000`.
+- `package.json` -- Specifies `nodemon --config nodemon.json server/index.js` script.
+- `server/runner.js` -- Exports `hasActiveRuns()` and notifies `runnerEvents` when active runs list becomes empty.
+- `server/index.js` -- Handles SIGUSR2 / restart signals, deferring shutdown if `hasActiveRuns()` is true.
+- `test/server-startup.test.js` -- Regression tests verifying recursive ignore rules, `hasActiveRuns()` export, and deferred SIGUSR2 restart handling.
 
 ## Tasks & Acceptance
 
 **Execution:**
-- [x] `nodemon.json` -- Create configuration -- Scope file watching to `server/` and exclude `_bmad-output`, `.vibe`, `src`, `dist`, `test`, `docs`, `.agent`, `.agents`, `*.db`, `server/db.js`.
-- [x] `package.json` -- Update `server` script -- Point nodemon explicitly to `--config nodemon.json`.
-- [x] `server/index.js` -- Refine signal handling -- Ensure SIGUSR2, SIGTERM, and exit hooks handle shutdown cleanly.
-- [x] `test/server-startup.test.js` -- Add regression test -- Assert `nodemon.json` exists, parses correctly, and contains required watch and ignore paths.
+- [x] `nodemon.json` -- Update configuration -- Scope watch to `server/`, add recursive ignore patterns (`src/**`, `_bmad-output/**`, `.vibe/**`, `.agent/**`, `.agents/**`, `.bmad-loop/**`, `dist/**`, `test/**`, `docs/**`, `node_modules/**`, directory basenames, `*.db`), and set `"timeout": 1800000`.
+- [x] `server/runner.js` -- Export run activity check -- Export `hasActiveRuns()` helper to query active runs state.
+- [x] `server/index.js` -- Add deferred restart signal handling -- Intercept `SIGUSR2`, check `hasActiveRuns()`, and defer shutdown until active runs complete.
+- [x] `test/server-startup.test.js` -- Add regression tests -- Verify nodemon recursive ignore rules, `hasActiveRuns()`, and deferred SIGUSR2 restart behavior.
 
 **Acceptance Criteria:**
-- Given a running MyVibe server started via `npm run server` or `npm run dev`, when files in `src/`, `_bmad-output/`, `.vibe/`, `.agent/`, or `test/` are edited, then `nodemon` does not trigger a server restart and running background stories continue execution.
-- Given a `nodemon.json` config file, when parsed, then `watch` includes `["server"]` and `ignore` includes all runtime output directories, database files, and frontend assets.
+- Given a running server under nodemon, when nested files in `src/components/`, `_bmad-output/implementation-artifacts/`, `.vibe/`, `.agent/`, or `test/` are edited, then nodemon does not trigger a server restart.
+- Given a running server with an active workflow run, when a file in `server/` is modified triggering SIGUSR2, then the server defers its restart until the workflow run completes without marking the run as FAILED.
 
 ## Design Notes
 
-`nodemon` by default watches `.` (current working directory). When a story agent modifies code in `src/` or artifacts in `_bmad-output/` or database records in `.vibe/project.db`, nodemon sees the file change and emits `SIGUSR2` to restart `server/index.js`. The exit/shutdown handlers in `server/index.js` run `cancelAllRuns()`, terminating the active child process (`agy` / `claude`). By providing `nodemon.json` with targeted `watch` and `ignore` patterns, nodemon reboots only when true backend source files in `server/` are modified.
+Nodemon uses minimatch for ignore patterns where `folder/*` only matches 1-level deep children, whereas `folder/**` matches arbitrary nesting depths. When server files are edited during an active run, holding SIGUSR2 shutdown until `hasActiveRuns()` returns false ensures background agent execution reaches completion cleanly.
 
 ## Verification
 
 **Commands:**
-- `npm test -- test/server-startup.test.js` -- expected: Tests pass asserting nodemon.json configuration and server startup behavior.
+- `npm test -- test/server-startup.test.js` -- expected: Tests pass asserting recursive nodemon ignores and deferred SIGUSR2 restart handling.
 
 ## Suggested Review Order
 
-**Nodemon Watch & Ignore Configuration**
+**Nodemon Watch & Recursive Ignore Configuration**
 
-- Restricts file watching to server/ and ignores all runtime output, database, and client files.
+- Restricts file watching to server/ and ignores all recursive non-server paths (`src/**`, `_bmad-output/**`, `.vibe/**`, `.agent/**`, `test/**`, etc.).
   [`nodemon.json:1`](../../nodemon.json#L1)
 
-- Configures server npm script to load nodemon.json explicitly.
-  [`package.json:13`](../../package.json#L13)
+**Run Activity Querying & Deferred Signal Handling**
 
-**Process Lifecycle & Signal Handling**
+- Exports `hasActiveRuns()` helper to inspect active background workflow executions.
+  [`server/runner.js:843`](../../server/runner.js#L843)
 
-- Adds explicit SIGUSR2 handling for smooth nodemon process reboots without orphan processes.
-  [`server/index.js:1554`](../../server/index.js#L1554)
+- Intercepts SIGUSR2 nodemon restart signal during active runs and defers restart until workflow completion.
+  [`server/index.js:1560`](../../server/index.js#L1560)
 
-**Automated Testing**
+**Automated Regression Testing**
 
-- Asserts nodemon.json existence, watch scope, and ignore rules.
+- Asserts recursive ignore rules, runner exports, and startup behavior.
   [`test/server-startup.test.js:181`](../../test/server-startup.test.js#L181)
-

@@ -5,7 +5,7 @@ const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
 const db = require('./db');
 const { isDDL } = require('./prompt-generator');
-const { triggerWorkflowRun, runnerEvents, cancelAllRuns, TERMINAL_STATUSES } = require('./runner');
+const { triggerWorkflowRun, runnerEvents, cancelAllRuns, hasActiveRuns, TERMINAL_STATUSES } = require('./runner');
 const { DEFAULT_AGENT, defaultModelFor, isKnownModel, resolveAgentId, resolveModelId, readRunnerAgent, readRunnerModel } = require('./model-catalog');
 const { STATUS_IDS, DEFAULT_STATUS, normalizeStatus } = require('./story-statuses');
 
@@ -1548,8 +1548,31 @@ function shutdown() {
     cleanupPidFile();
 }
 
+let pendingSigusr2 = false;
+
+function checkPendingRestart() {
+    if (pendingSigusr2 && typeof hasActiveRuns === 'function' && !hasActiveRuns()) {
+        console.log('[server] Active workflow runs finished; executing deferred SIGUSR2 restart.');
+        shutdown();
+        process.kill(process.pid, 'SIGUSR2');
+    }
+}
+
+runnerEvents.on('status', () => {
+    checkPendingRestart();
+});
+
 process.on('exit', shutdown);
 process.on('SIGINT', () => { shutdown(); process.exit(0); });
 process.on('SIGTERM', () => { shutdown(); process.exit(0); });
-process.once('SIGUSR2', () => { shutdown(); process.kill(process.pid, 'SIGUSR2'); });
+process.on('SIGUSR2', () => {
+    if (typeof hasActiveRuns === 'function' && hasActiveRuns()) {
+        console.log('[server] Received SIGUSR2 restart signal while workflow run is active. Deferring restart until run completes.');
+        pendingSigusr2 = true;
+    } else {
+        shutdown();
+        process.kill(process.pid, 'SIGUSR2');
+    }
+});
+
 

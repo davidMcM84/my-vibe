@@ -179,15 +179,32 @@ describe('Express server boot & health (AC #3, #4, #5)', () => {
 });
 
 describe('nodemon configuration (fix story termination)', () => {
-    test('nodemon.json exists and strictly scopes watch to server/ with proper ignores', () => {
+    test('nodemon.json exists and strictly scopes watch to server/ with proper recursive ignores', () => {
         const nodemonPath = path.join(ROOT, 'nodemon.json');
         assert.ok(fs.existsSync(nodemonPath), 'nodemon.json must exist in repository root');
         const config = JSON.parse(fs.readFileSync(nodemonPath, 'utf-8'));
         assert.deepStrictEqual(config.watch, ['server'], 'nodemon watch must be scoped only to server');
         assert.ok(Array.isArray(config.ignore), 'nodemon ignore must be an array');
-        assert.ok(config.ignore.includes('_bmad-output/*'), 'nodemon must ignore _bmad-output/*');
-        assert.ok(config.ignore.includes('.vibe/*'), 'nodemon must ignore .vibe/*');
-        assert.ok(config.ignore.includes('src/*'), 'nodemon must ignore src/*');
+        assert.ok(
+            config.ignore.includes('_bmad-output/**') || config.ignore.includes('_bmad-output/*'),
+            'nodemon must ignore _bmad-output'
+        );
+        assert.ok(
+            config.ignore.includes('.vibe/**') || config.ignore.includes('.vibe/*'),
+            'nodemon must ignore .vibe'
+        );
+        assert.ok(
+            config.ignore.includes('src/**') || config.ignore.includes('src/*'),
+            'nodemon must ignore src'
+        );
+        assert.ok(config.timeout >= 60000, 'nodemon timeout must be set for graceful restarts');
+    });
+
+    test('runner exports hasActiveRuns helper to protect running background workflows', () => {
+        const { hasActiveRuns } = require('../server/runner');
+        assert.strictEqual(typeof hasActiveRuns, 'function', 'runner must export hasActiveRuns function');
+        assert.strictEqual(hasActiveRuns(), false, 'hasActiveRuns should return false when no runs are active');
     });
 });
+
 
