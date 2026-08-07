@@ -1550,11 +1550,24 @@ function shutdown() {
 
 let pendingSigusr2 = false;
 
+function executeRestart() {
+    shutdown();
+    if (process.platform === 'win32') {
+        process.exit(0);
+    } else {
+        process.removeListener('SIGUSR2', sigusr2Handler);
+        try {
+            process.kill(process.pid, 'SIGUSR2');
+        } catch (e) {
+            process.exit(0);
+        }
+    }
+}
+
 function checkPendingRestart() {
     if (pendingSigusr2 && typeof hasActiveRuns === 'function' && !hasActiveRuns()) {
         console.log('[server] Active workflow runs finished; executing deferred SIGUSR2 restart.');
-        shutdown();
-        process.kill(process.pid, 'SIGUSR2');
+        executeRestart();
     }
 }
 
@@ -1565,14 +1578,14 @@ runnerEvents.on('status', () => {
 process.on('exit', shutdown);
 process.on('SIGINT', () => { shutdown(); process.exit(0); });
 process.on('SIGTERM', () => { shutdown(); process.exit(0); });
-process.on('SIGUSR2', () => {
+function sigusr2Handler() {
     if (typeof hasActiveRuns === 'function' && hasActiveRuns()) {
         console.log('[server] Received SIGUSR2 restart signal while workflow run is active. Deferring restart until run completes.');
         pendingSigusr2 = true;
     } else {
-        shutdown();
-        process.kill(process.pid, 'SIGUSR2');
+        executeRestart();
     }
-});
+}
+process.on('SIGUSR2', sigusr2Handler);
 
 

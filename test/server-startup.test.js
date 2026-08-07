@@ -205,6 +205,19 @@ describe('nodemon configuration (fix story termination)', () => {
         assert.strictEqual(typeof hasActiveRuns, 'function', 'runner must export hasActiveRuns function');
         assert.strictEqual(hasActiveRuns(), false, 'hasActiveRuns should return false when no runs are active');
     });
+
+    test('server index handles SIGUSR2 restart without throwing Unknown signal on Windows', () => {
+        const indexContent = fs.readFileSync(path.join(ROOT, 'server', 'index.js'), 'utf-8');
+        assert.ok(
+            indexContent.includes("process.platform === 'win32'"),
+            'server/index.js must check process.platform to handle Windows restart safely'
+        );
+        assert.ok(
+            indexContent.includes('process.exit(0)'),
+            'server/index.js must use clean process.exit(0) for safe restarts'
+        );
+    });
 });
+
 
 
