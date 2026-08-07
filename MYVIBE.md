@@ -3,15 +3,15 @@
 | Attribute | Value |
 | --- | --- |
 | **Framework** | MyVibe — Local SQL-Backed BMAD Vibe-Coding Framework |
-| **Project Name** | Schema Check |
-| **Vision** | Initialized project Schema Check |
+| **Project Name** | Simple Hello World |
+| **Vision** | I want to create a simple console application that displays "hello world" |
 | **Database Path** | `.vibe/project.db` |
 | **Journal Mode** | WAL |
 | **Foreign Keys** | ON |
-| **Active Sprint** | Sprint 1: Bootstrap |
+| **Active Sprint** | Sprint 1: Initial Setup |
 | **Table Count** | 13 |
-| **DDL Size** | 7386 chars |
-| **Generated Date** | 2026-08-07T19:22:53.521Z |
+| **DDL Size** | 7402 chars |
+| **Generated Date** | 2026-08-07T23:31:44.976Z |
 | **Status** | ACTIVE |
 
 > **SYSTEM NOTICE FOR AI AGENTS:** This project persists all epics, stories, sprints, tasks, architecture invariants, and persona audit logs in the local SQLite database at `.vibe/project.db`. This file is auto-generated from the **live database schema** — do not edit it by hand; it is regenerated on every initialization and schema mutation.
@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS projects (
             status TEXT DEFAULT 'ACTIVE',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        );
+        , directory TEXT);
 
 CREATE TABLE IF NOT EXISTS sprints (
             id TEXT PRIMARY KEY,
@@ -294,11 +294,11 @@ CREATE INDEX IF NOT EXISTS idx_workflow_runs_story ON workflow_runs(story_id, cr
 
 | Metric | Live Value |
 | :--- | :--- |
-| **Open Epics** | 13 |
-| **Active/Backlog Stories** | 2 |
-| **Open Tasks** | 12 |
-| **Architecture Invariants** | 6 |
-| **Persona Audit Log Entries** | 182 |
+| **Open Epics** | 16 |
+| **Active/Backlog Stories** | 1 |
+| **Open Tasks** | 16 |
+| **Architecture Invariants** | 8 |
+| **Persona Audit Log Entries** | 236 |
 
 ---
 
