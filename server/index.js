@@ -585,9 +585,15 @@ app.get('/api/stories', (req, res) => {
         // LEFT JOIN so a story whose epic was removed still lists (with null
         // epic metadata) rather than silently vanishing from the board.
         // `epic_project_id` is projected so a client holding the response can
-        // apply the identical COALESCE without re-reading the epics table.
+        // apply the identical COALESCE without re-reading the epics table, and
+        // `epic_priority` so the Kanban card's priority pill has a P-level to
+        // render without a second round trip per story, and `epic_status` so the
+        // board can drop a closed epic's cards (STORY-706 AC #2) from the same
+        // response. An orphan's epic columns are all null, and a null
+        // `epic_status` reads as active, so orphans keep listing.
         const stories = db.prepare(`
-            SELECT s.*, e.epic_key, e.title as epic_title, e.project_id as epic_project_id
+            SELECT s.*, e.epic_key, e.title as epic_title, e.project_id as epic_project_id,
+                   e.priority as epic_priority, e.status as epic_status
             FROM stories s
             LEFT JOIN epics e ON s.epic_id = e.id
             ${where}
@@ -1548,14 +1554,13 @@ function shutdown() {
     cleanupPidFile();
 }
 
-let pendingSigusr2 = false;
+let pendingRestart = false;
 
 function executeRestart() {
     shutdown();
     if (process.platform === 'win32') {
         process.exit(0);
     } else {
-        process.removeListener('SIGUSR2', sigusr2Handler);
         try {
             process.kill(process.pid, 'SIGUSR2');
         } catch (e) {
@@ -1565,8 +1570,8 @@ function executeRestart() {
 }
 
 function checkPendingRestart() {
-    if (pendingSigusr2 && typeof hasActiveRuns === 'function' && !hasActiveRuns()) {
-        console.log('[server] Active workflow runs finished; executing deferred SIGUSR2 restart.');
+    if (pendingRestart && typeof hasActiveRuns === 'function' && !hasActiveRuns()) {
+        console.log('[server] Active workflow runs finished; executing deferred restart.');
         executeRestart();
     }
 }
@@ -1576,16 +1581,18 @@ runnerEvents.on('status', () => {
 });
 
 process.on('exit', shutdown);
-process.on('SIGINT', () => { shutdown(); process.exit(0); });
-process.on('SIGTERM', () => { shutdown(); process.exit(0); });
-function sigusr2Handler() {
+
+function handleRestartSignal(signal) {
     if (typeof hasActiveRuns === 'function' && hasActiveRuns()) {
-        console.log('[server] Received SIGUSR2 restart signal while workflow run is active. Deferring restart until run completes.');
-        pendingSigusr2 = true;
+        console.log(`[server] Received ${signal} restart signal while workflow run is active. Deferring restart until run completes.`);
+        pendingRestart = true;
     } else {
         executeRestart();
     }
 }
-process.on('SIGUSR2', sigusr2Handler);
+
+process.on('SIGINT', () => handleRestartSignal('SIGINT'));
+process.on('SIGTERM', () => handleRestartSignal('SIGTERM'));
+process.on('SIGUSR2', () => handleRestartSignal('SIGUSR2'));
 
 

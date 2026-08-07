@@ -141,6 +141,22 @@
   box-shadow: 0 0 20px -5px color-mix(in srgb, var(--color-highlight) 50%, transparent);
 }
 
+.run-dot-glow {
+  box-shadow: 0 0 8px 1px color-mix(in srgb, var(--color-primary) 80%, transparent);
+  animation: run-dot-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes run-dot-pulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 8px 1px color-mix(in srgb, var(--color-primary) 80%, transparent);
+  }
+  50% {
+    opacity: 0.5;
+    box-shadow: 0 0 16px 3px color-mix(in srgb, var(--color-primary) 100%, transparent);
+  }
+}
+
 /* Reduced-motion opt-out. Intentionally UNLAYERED so it beats the
    `animate-spin` utility on the loading spinner and the `transition-all`
    utility on the navigation tabs. */

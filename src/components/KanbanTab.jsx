@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { CheckCircle2, Clock, PlayCircle, AlertCircle, User, ChevronRight, Plus, ClipboardCheck, CheckSquare, Square, Cpu, Play, Terminal, Sparkles } from 'lucide-react';
+import { CheckCircle2, Clock, PlayCircle, AlertCircle, User, ChevronRight, Plus, ClipboardCheck, CheckSquare, Square, Cpu, Play, Terminal, Sparkles, ArrowLeft, ArrowRight, GripVertical } from 'lucide-react';
 import { AGENT_OPTIONS, modelsForAgent, defaultModelFor, resolveAgentId, resolveModelId } from '../runner-catalog.js';
-import { STATUS_OPTIONS, resolveStatus } from '../story-statuses.js';
+import { STATUS_OPTIONS, resolveStatus, labelFor, adjacentStatus, statusChange } from '../story-statuses.js';
+import { resolveStoryPriority } from '../story-priority.js';
 
 /**
  * @param {object}   props
@@ -25,6 +26,13 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
   const [selectedRunId, setSelectedRunId] = useState(null);
   const [runningWorkflow, setRunningWorkflow] = useState(false);
   const logContainerRef = useRef(null);
+
+  // Which card is in the air, and which lane it is currently over. `draggingId`
+  // is not merely cosmetic: Firefox exposes nothing readable from `dataTransfer`
+  // during dragover, and some browsers hand back an empty string on drop, so it
+  // is the fallback the drop reads when the payload does not survive the trip.
+  const [draggingId, setDraggingId] = useState(null);
+  const [dragOverLane, setDragOverLane] = useState(null);
 
   // Purely presentational: which icon and tint each lane wears. The lanes
   // themselves — their ids, their labels, their order and the workflow each one
@@ -180,6 +188,61 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
     }
   };
 
+  /**
+   * The one place a card changes lane.
+   *
+   * The drop, the `←`/`→` arrows and the Move-state `<select>` all land here, so
+   * they cannot drift apart on the question `statusChange` answers: is this
+   * actually a move? A null answer is dropped silently rather than posted —
+   * `PUT /api/stories/:id` reads a status write as a transition and can launch
+   * the lane's agent for it, so a card dropped back where it started must not
+   * reach the API at all.
+   */
+  const moveStory = (story, targetStatus) => {
+    const next = statusChange(story.status, targetStatus);
+    if (!next) return;
+    onUpdateStoryStatus(story.id, next);
+  };
+
+  const handleDragStart = (e, story) => {
+    setDraggingId(story.id);
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', story.id);
+    }
+  };
+
+  const handleDragEnd = () => {
+    setDraggingId(null);
+    setDragOverLane(null);
+  };
+
+  // Without preventDefault the browser refuses the drop outright — this is what
+  // makes a column a drop target at all, not just decoration.
+  const handleDragOver = (e, laneId) => {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    if (dragOverLane !== laneId) setDragOverLane(laneId);
+  };
+
+  // Dragging over a child fires dragleave on the parent, so the highlight is
+  // only dropped when the pointer has actually left the column subtree.
+  const handleDragLeave = (e, laneId) => {
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    setDragOverLane((current) => (current === laneId ? null : current));
+  };
+
+  const handleDrop = (e, laneId) => {
+    e.preventDefault();
+    const transferred = e.dataTransfer ? e.dataTransfer.getData('text/plain') : '';
+    const storyId = transferred || draggingId;
+    setDraggingId(null);
+    setDragOverLane(null);
+    if (!storyId) return;
+    const story = stories.find((s) => s.id === storyId);
+    if (story) moveStory(story, laneId);
+  };
+
   // The owner performs the PUT and re-reads `stories`; this component holds no
   // copy of the row to patch, so there is nothing here that can fall behind.
   const applyAgentModel = (storyId, agent, model) => {
@@ -220,8 +283,24 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
           const Icon = col.icon;
           const colStories = stories.filter((s) => resolveStatus(s.status) === col.id);
 
+          const isDropTarget = dragOverLane === col.id;
+
           return (
-            <div key={col.id} className="flex flex-col rounded-xl bg-slate-900/50 border border-slate-800/80 p-3 min-h-[500px]">
+            <div
+              key={col.id}
+              // The lane advertises the id its drop posts. The handlers below do
+              // not survive server rendering, so this attribute is also what
+              // makes the target inspectable from outside the browser.
+              data-drop-lane={col.id}
+              onDragOver={(e) => handleDragOver(e, col.id)}
+              onDragLeave={(e) => handleDragLeave(e, col.id)}
+              onDrop={(e) => handleDrop(e, col.id)}
+              className={`flex flex-col rounded-xl bg-slate-900/50 border p-3 min-h-[500px] transition-all ${
+                isDropTarget
+                  ? 'border-indigo-500/60 bg-indigo-950/30 ring-2 ring-indigo-500/50'
+                  : 'border-slate-800/80'
+              }`}
+            >
               {/* Column Header */}
               <div className={`flex items-center justify-between p-2.5 rounded-lg border mb-3 ${col.color}`}>
                 <div className="flex items-center space-x-2">
@@ -240,19 +319,53 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
                   const agentName = resolveAgentId(story.assigned_agent);
                   const modelName = resolveModelId(story.assigned_model, agentName);
 
+                  // GET /api/stories LEFT JOINs epics, so an orphaned story
+                  // arrives with every epic field null and must still render a
+                  // whole card — hence a literal tag rather than a blank badge.
+                  const epicTag = story.epic_key || story.epic_title || 'No epic';
+                  const priority = resolveStoryPriority(story);
+
+                  // Derived from the shared catalogue's own ordering, so the
+                  // arrows follow a lane reorder instead of a second hand-kept
+                  // list. Null at the ends disables the button rather than
+                  // clamping — a clamp would re-post the current status, which
+                  // the server can read as a transition and act on.
+                  const prevStatus = adjacentStatus(story.status, -1);
+                  const nextStatus = adjacentStatus(story.status, 1);
+                  const cardKey = story.story_key || story.id;
+                  const isDragging = draggingId === story.id;
+
                   return (
                     <div
                       key={story.id}
+                      draggable
+                      onDragStart={(e) => handleDragStart(e, story)}
+                      onDragEnd={handleDragEnd}
                       onClick={() => setSelectedStoryId(story.id)}
-                      className="glass-panel p-4 rounded-xl border border-slate-800 hover:border-indigo-500/40 cursor-pointer transition-all space-y-3 group"
+                      className={`glass-panel p-4 rounded-xl border border-slate-800 hover:border-indigo-500/40 cursor-pointer transition-all space-y-3 group ${
+                        isDragging ? 'opacity-50 scale-95' : ''
+                      }`}
                     >
                       {/* Story Header */}
                       <div className="flex items-center justify-between">
-                        <span className="px-2 py-0.5 text-[11px] font-mono font-bold bg-indigo-500/10 text-indigo-400 rounded">
-                          {story.story_key}
+                        <span className="flex items-center gap-1">
+                          <GripVertical aria-hidden="true" className="w-3 h-3 text-slate-600 group-hover:text-slate-400" />
+                          <span className="px-2 py-0.5 text-[11px] font-mono font-bold bg-indigo-500/10 text-indigo-400 rounded">
+                            {story.story_key}
+                          </span>
                         </span>
                         <span className={`px-2 py-0.5 text-[10px] font-mono font-semibold rounded border ${persona.color}`}>
                           {persona.label}
+                        </span>
+                      </div>
+
+                      {/* Epic Tag & Priority Pill */}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <span className="px-2 py-0.5 rounded border border-slate-700/60 bg-slate-800/50 text-slate-300 font-mono">
+                          {epicTag}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded border font-semibold ${priority.tone}`}>
+                          {priority.pill}
                         </span>
                       </div>
 
@@ -279,18 +392,63 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
 
                       {/* Quick Status Shift & Run Workflow Controls */}
                       <div className="flex flex-col space-y-2 pt-2 border-t border-slate-800/80 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] text-slate-400">Move state:</span>
+                        <span className="text-[11px] text-slate-400">Move state:</span>
+
+                        {/* The arrows are the keyboard-reachable equivalent of
+                            dragging the card one column over; the select is the
+                            jump-anywhere control. All three post through
+                            `moveStory`, so they cannot disagree about what
+                            counts as a move. */}
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            aria-label={prevStatus
+                              ? `Move ${cardKey} to ${labelFor(prevStatus)}`
+                              : `${cardKey} is already in the first lane`}
+                            disabled={!prevStatus}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (prevStatus) moveStory(story, prevStatus);
+                            }}
+                            className={`flex items-center justify-center w-7 h-7 rounded border transition-all focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500 ${
+                              prevStatus
+                                ? 'border-slate-700 bg-slate-900 text-slate-300 hover:border-indigo-500/60 hover:text-indigo-300 cursor-pointer'
+                                : 'border-slate-800/60 bg-slate-900/40 text-slate-700 cursor-not-allowed'
+                            }`}
+                          >
+                            <ArrowLeft aria-hidden="true" className="w-3.5 h-3.5" />
+                          </button>
+
                           <select
+                            aria-label={`Status of ${cardKey}`}
                             value={resolveStatus(story.status)}
                             onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => onUpdateStoryStatus(story.id, e.target.value)}
-                            className="bg-slate-950 border border-slate-800 rounded text-[11px] text-slate-300 px-2 py-1 focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500"
+                            onChange={(e) => moveStory(story, e.target.value)}
+                            className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded text-[11px] text-slate-300 px-2 py-1 focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500"
                           >
                             {STATUS_OPTIONS.map((opt) => (
                               <option key={opt.id} value={opt.id}>{opt.label}</option>
                             ))}
                           </select>
+
+                          <button
+                            type="button"
+                            aria-label={nextStatus
+                              ? `Move ${cardKey} to ${labelFor(nextStatus)}`
+                              : `${cardKey} is already in the last lane`}
+                            disabled={!nextStatus}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (nextStatus) moveStory(story, nextStatus);
+                            }}
+                            className={`flex items-center justify-center w-7 h-7 rounded border transition-all focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500 ${
+                              nextStatus
+                                ? 'border-slate-700 bg-slate-900 text-slate-300 hover:border-indigo-500/60 hover:text-indigo-300 cursor-pointer'
+                                : 'border-slate-800/60 bg-slate-900/40 text-slate-700 cursor-not-allowed'
+                            }`}
+                          >
+                            <ArrowRight aria-hidden="true" className="w-3.5 h-3.5" />
+                          </button>
                         </div>
 
                         {col.defaultWorkflow && (

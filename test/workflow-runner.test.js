@@ -634,6 +634,21 @@ describe('AC #2: log capture is incremental, not a single flush at exit', () => 
         assert.equal(viaStdin.promptVia, 'stdin', 'a pipe has no command-line ceiling to breach');
     });
 
+    test('processPendingRuns picks up PENDING runs and transitions them to execution', async () => {
+        const pendingRunId = 'run_pending_test';
+        db.prepare(`
+            INSERT INTO workflow_runs (id, project_id, story_id, workflow_name, runner_agent, runner_model, status, logs)
+            VALUES (?, ?, ?, 'bmad-dev-story', 'test-ok', 'model-a', 'PENDING', 'Pending test run')
+        `).run(pendingRunId, projectId, storyId);
+
+        const processed = await runner.processPendingRuns();
+        assert.ok(processed.some((r) => r.id === pendingRunId), 'processPendingRuns must return the processed run');
+
+        const done = await waitForTerminal(pendingRunId);
+        assert.equal(done.status, 'COMPLETED', done.logs);
+        assert.ok(done.logs.includes('FAKE-AGENT done'), 'the pending run must be executed by the worker runner');
+    });
+
     test('--output-format=stream-json is honoured, and stderr is still passed through raw', async () => {
         // Two readings of one resolved argv, so one run proves both.
         //

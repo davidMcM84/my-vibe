@@ -9,8 +9,9 @@
   },
   "scripts": {
     "predev": "node scripts/clean-ports.js",
-    "dev": "concurrently \"npm run server\" \"npm run client\"",
+    "dev": "concurrently \"npm run server\" \"npm run client\" \"npm run worker\"",
     "server": "nodemon --config nodemon.json server/index.js",
+    "worker": "node server/worker.js",
     "client": "vite",
     "clean-ports": "node scripts/clean-ports.js",
     "vibe": "node bin/myvibe.js",

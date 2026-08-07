@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Layers, Plus, FileText, Tag, User, AlertTriangle } from 'lucide-react';
+import { Layers, Plus, FileText, Tag, User, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import Modal, { Field, CONTROL_CLASS, TEXTAREA_CLASS, FOCUS_RING } from './Modal.jsx';
+import { epicClosure, isEpicClosed } from '../epic-status.js';
 
 /**
  * Story 3.3 — the Epics & Stories management surface (AC #1, #2, #5).
@@ -45,6 +46,18 @@ export const STORY_STATUS_STYLES = {
 };
 
 const UNKNOWN_STATUS_STYLE = 'border-slate-700 bg-slate-800 text-slate-300';
+
+/**
+ * The epic's own status badge (STORY-706 AC #1) — the transition the Close Epic
+ * button causes has to be visible on the surface that caused it.
+ *
+ * Unlike the story vocabulary this is not a catalogue: `epics.status` is free
+ * text, so only the closed spellings get their own token and everything else
+ * (BACKLOG, IN_PROGRESS, DONE, whatever the SQL console wrote) renders in the
+ * neutral one, verbatim.
+ */
+const epicStatusStyle = (status) =>
+    (isEpicClosed(status) ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-300' : UNKNOWN_STATUS_STYLE);
 
 /* ------------------------------------------------------------------ *
  * Pure helpers
@@ -239,12 +252,16 @@ const EMPTY_EPIC_FORM = { title: '', summary: '', priority: String(DEFAULT_EPIC_
 
 /**
  * @param {object} props
+ * @param {Function} [props.onCloseEpic] STORY-706 AC #1 — called with the
+ *   epic's id when its Close Epic button is pressed. The owner turns that into
+ *   the `PUT /api/epics/:id` that writes `COMPLETE`; this surface only decides
+ *   whether the control is live.
  * @param {'epic'|'story'|null} [props.initialModal=null] Render seam. Effects
  *   and events never run during server rendering, so without this the dialog
  *   markup would be unreachable for the accessibility suite. `App.jsx` renders
  *   `<EpicsTab>` with no such prop, so browser behaviour is unchanged.
  */
-export default function EpicsTab({ epics, stories, onCreateEpic, onCreateStory, initialModal = null }) {
+export default function EpicsTab({ epics, stories, onCreateEpic, onCreateStory, onCloseEpic, initialModal = null }) {
     const epicRows = asRows(epics);
     const { groups, orphanStories } = groupStoriesByEpic(epics, stories);
 
@@ -390,9 +407,56 @@ export default function EpicsTab({ epics, stories, onCreateEpic, onCreateStory, 
                                     <span className="rounded border border-slate-800 bg-obsidian px-2 py-0.5 text-[10px] font-semibold tracking-wider text-slate-300 uppercase">
                                         Priority P{group.priority}
                                     </span>
+                                    {group.status && (
+                                        <span className={`rounded border px-2 py-0.5 text-[10px] font-semibold tracking-wider uppercase ${epicStatusStyle(group.status)}`}>
+                                            {group.status}
+                                        </span>
+                                    )}
                                     <span className="text-xs font-medium text-indigo-300">
                                         {group.stories.length} {group.stories.length === 1 ? 'Story' : 'Stories'}
                                     </span>
+                                    {(() => {
+                                        // STORY-706 AC #1. The guard is the client's alone —
+                                        // `PUT /api/epics/:id` stays permissive, because the SQL
+                                        // console and the workflow engine legitimately set any
+                                        // status at any time.
+                                        const closure = epicClosure(group.status, group.stories);
+                                        return (
+                                            <button
+                                                type="button"
+                                                data-action="close-epic"
+                                                // The key, not just the title: several epics can
+                                                // share a title, and the accessible name is what
+                                                // tells a screen-reader user *which* card's
+                                                // control they have landed on.
+                                                aria-label={`Close Epic ${group.key}: ${group.title}`}
+                                                title={closure.reason || undefined}
+                                                disabled={!closure.closable}
+                                                onClick={() => {
+                                                    if (typeof onCloseEpic === 'function') onCloseEpic(group.id);
+                                                }}
+                                                // Written as a conditional rather than with
+                                                // Tailwind's `disabled:` variants on purpose: the
+                                                // literal `disabled:` in a class list is
+                                                // indistinguishable from the real attribute to
+                                                // anything reading the rendered tag.
+                                                className={
+                                                    'flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors '
+                                                    + (closure.closable
+                                                        ? 'cursor-pointer border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 '
+                                                        // text-slate-400, not the -500 a disabled
+                                                        // control would normally take: -500 is
+                                                        // 4.08:1 on obsidian and the surface holds
+                                                        // an AAA floor.
+                                                        : 'cursor-not-allowed border-slate-800 bg-slate-800/50 text-slate-400 ')
+                                                    + FOCUS_RING
+                                                }
+                                            >
+                                                <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
+                                                <span>Close Epic</span>
+                                            </button>
+                                        );
+                                    })()}
                                 </div>
                             </div>
 

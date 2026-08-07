@@ -3,7 +3,7 @@
 **Epic:** Epic 4 — Interactive Drag-and-Drop Kanban Board & Velocity Tracking  
 **Story Key:** `4-2-real-time-status-mutation-and-velocity-sync`  
 **Story ID:** `4.2`  
-**Status:** `in-progress`  
+**Status:** `review`  
 **Created:** `2026-08-06`  
 **Target Files:** `src/components/KanbanTab.jsx`, `src/App.jsx`, `server/index.js`, `src/components/OverviewTab.jsx`  
 
@@ -123,3 +123,161 @@
 2. **Backend Persistence**: `PUT /api/stories/:id` executes SQL `UPDATE` and inserts an audit entry into `persona_logs`.
 3. **Velocity Sync**: Overview surface sprint progress, completion percentages, and epic bars update immediately when story status changes.
 4. **Rollback Resilience**: Network or API errors revert optimistic card moves and alert the user.
+
+---
+
+## 7. Dev Agent Record
+
+### Tasks / Subtasks
+
+- [x] **AC 1 — Optimistic paint (< 50ms).** Extract the array patch as a pure
+      function; move the paint ahead of the first `await` so no request latency
+      can sit between the gesture and the card arriving in its new lane.
+- [x] **AC 2 — `PUT /api/stories/:id` persistence.** Send only `{ status }`;
+      unwrap the `{ ok, data }` envelope; assert the round trip against NFR-2's
+      20ms floor.
+- [x] **AC 3 — `persona_logs` audit entry.** Verify the route's existing
+      transaction writes `CODE_IMPL` / summary / executed SQL, and that story row
+      and audit row commit together or not at all.
+- [x] **AC 4 — Velocity sync.** Re-read on success so sprint and epic counters
+      follow the card; fix the epic progress bar so it folds the same status
+      aliases the headline counts already did.
+- [x] **AC 5 — Rollback.** Restore the original lane on any non-2xx, network
+      failure or unreadable body, and stand down when the row has since moved on.
+- [x] Regression suite, build, and story/sprint bookkeeping.
+
+### Implementation Plan & Technical Approach
+
+Story 4.1 made the card movable and gave the drop, the `←`/`→` arrows and the
+`<select>` one shared answer to "is this a move?". What happened *after* that
+answer was still a round trip the user had to sit through:
+`handleUpdateStoryStatus` awaited the PUT and only then re-read, so the card
+stayed in its old lane for the whole request — and a rejected write was swallowed
+in silence, leaving the board asserting a status SQLite never accepted.
+
+The decision that shaped the rest: **the mutation is a module-level function, not
+component body.** `updateStoryStatus(storyId, status, { rows, setStories,
+fetchImpl, onSuccess })` sits beside `postEntity` and follows its conventions
+exactly — injected fetch, `{ ok, error, data }` return, refresh only on 2xx. That
+is what makes every branch (success, 400, offline, unparseable body, stale
+rollback) reachable from the zero-dependency suite without a browser or a live
+server, and it is why AC 1 is proven by *ordering* rather than by a stopwatch.
+
+The `< 50ms` budget is met structurally, not statistically. The paint happens
+before the first `await`, so it lands in the same tick as the drop; the test
+asserts the new lane is already painted while the request is still gated open. A
+wall-clock assertion would only have measured the CI box.
+
+Two smaller decisions carry weight:
+
+- **`applyStoryStatus` rebuilds one row.** Cloning the array row-by-row would
+  re-render every card for a one-card move — the stutter the budget exists to
+  prevent — and a no-op patch returns the *same* array, so it costs no render.
+- **The rollback is guarded by `expected`.** Between the optimistic paint and a
+  failure response, a refresh may have landed or the user may have dragged the
+  card again. Both spoke more recently than the request that failed, so the
+  rollback stands down rather than resurrecting a lane the board moved past.
+
+### Debug Log
+
+| Observation | Resolution |
+| --- | --- |
+| A rollback compared statuses literally, so a refresh that landed mid-flight and returned `ready-for-dev` for the `READY_FOR_DEV` that was posted read as "someone else moved it" — silently abandoning a rollback that was still owed. | The `expected` guard folds separator drift through `resolveStatus`. Seeded invariant `inv_2` tells agents to write status with raw SQL, so drifted spellings provably exist on disk. |
+| `computeOverviewMetrics` counted the epic progress bar with a raw `s.status === 'DONE'` while every headline count folded the aliases. A row stored as `COMPLETED` — which the boot repair deliberately leaves alone and which `/api/sql` writes directly — read as finished in the Completed Stories card and outstanding in the velocity chart, permanently. | The bar now reads the same `lane()` helper. Asserted directly, since two numbers describing one row must never disagree. |
+| A story the board does not hold (project-scoped slice) had no original lane to restore, and a naive rollback would have invented one. | The PUT still goes out — SQLite is the authority on whether the id exists — but the rollback is skipped when there is no `previous` row. |
+| `handleUpdateStoryStatus` patched `scoped.stories`, a filtered *copy*, leaving the state every surface reads holding the old lane. | The handler reads and writes the raw `stories` array; `scoped` is derived from it. |
+| Full-suite run shows 2 failures. | **Both pre-existing and unrelated.** See Handoff. |
+
+### Completion Notes
+
+Each acceptance criterion against what actually verifies it:
+
+- **AC 1 — optimistic transition.** `updateStoryStatus` paints before it fetches.
+  Proven by holding the response open and asserting the card is already in its
+  new lane, with exactly one paint recorded; plus `applyStoryStatus` leaving
+  every bystander row identity-equal so React re-renders the moved card alone.
+- **AC 2 — REST persistence.** A real `server/index.js` over HTTP: the body
+  carries `{ status }` and nothing else (a drag must not overwrite the title,
+  persona, agent or model the drawer may have just set), the envelope is
+  `{ ok: true, data }`, the write survives a re-read, `updated_at` is stamped,
+  and the round trip clears NFR-2's 20ms floor (best-of-5, alternating lanes so
+  every sample is a genuine transition rather than a no-op that skips the
+  auto-trigger branch).
+- **AC 3 — mandatory audit trail (AD-6).** The move leaves a `persona_logs` row
+  with `action_type = 'CODE_IMPL'`, a summary naming the story key and the new
+  status, the acting persona (not a placeholder), the story's own `project_id`,
+  and the executed `UPDATE` echoed so the trail is replayable. A rejected lane
+  (`400`) leaves **no** audit row — story row and audit row commit together or
+  not at all.
+- **AC 4 — velocity sync.** A 2xx triggers the re-read that carries the audit
+  entry and the moved sprint/epic counters; `computeOverviewMetrics` re-run over
+  the patched array moves `doneStories`, `completionPercentage`,
+  `inProgressStories` and the epic bar's `done` / `remaining` / `percentage`
+  together.
+- **AC 5 — rollback.** Restores the original lane on a 400, on a network
+  rejection and on a 500 whose body will not parse (the status code becomes the
+  message); logs exactly one `console.error` carrying the server's own wording;
+  never calls the refresh, which would paint stale data over the failure.
+
+**Testing:** `test/status-mutation-4-2.test.js` — 23 tests, all passing. The real
+`.jsx` modules load through the already-installed Vite runtime
+(`vite.runnerImport`), matching `test/kanban-board-4-1.test.js`, so the repo
+gains no jsdom / testing-library / vitest dependency. The server layer runs a
+real `server/index.js` child on its own port band with
+`MYVIBE_RUNNER_DISABLED=1`, so a regression run never launches a billable agent.
+
+**Full suite:** 712 / 714 passing. `npx vite build` compiles clean.
+
+**No change was needed** in `src/components/KanbanTab.jsx` or `server/index.js`,
+both named as target files. Story 4.1's `statusChange` funnel already routes the
+drop, the arrows and the `<select>` through `onUpdateStoryStatus`, and the PUT
+route already audits inside its transaction — this story's job there was
+verification, which is now covered rather than asserted in prose.
+
+### Handoff / Deferred
+
+Two full-suite failures, neither from this story and both reproducible without it:
+
+- `test/workflow-runner.test.js` → "returns a persisted RUNNING row while the
+  child is still alive". **Pre-existing**, already documented in Story 4.1's Debug
+  Log: the uncommitted `server/runner.js` background-worker refactor made
+  `triggerWorkflowRun` await `executeRunProcess`, so it no longer returns while
+  the child lives. Fails identically in isolation. The fix belongs to that spec's
+  inline-vs-PENDING-queue decision, not to Epic 4.
+- `test/logs-sql-surfaces.test.js` → "both surfaces render their realistic page
+  inside one frame". A **wall-clock render budget that flakes under concurrent
+  full-suite load** — the same flake recorded in STORY-303. Passes 82 / 82 in
+  isolation. It renders `PersonaLogsTab` / `SqlConsoleTab`, neither of which this
+  story touches.
+
+Not implemented, and deliberately: the optimistic paint is not reconciled against
+the server's echoed row. The refresh that follows is what replaces it, which is
+correct while the PUT answers the same status it was sent. Should the route ever
+coerce a lane server-side, the echoed `data` — already returned by
+`updateStoryStatus` — is the seam to patch from.
+
+---
+
+## 8. File List
+
+| File | Change |
+| --- | --- |
+| `src/App.jsx` | MODIFIED — `applyStoryStatus()` and `updateStoryStatus()` added; `handleUpdateStoryStatus` rewired to paint optimistically over the raw `stories` array; `resolveStatus` imported |
+| `src/components/OverviewTab.jsx` | MODIFIED — epic progress bar folds status aliases through `lane()` instead of a raw `=== 'DONE'` |
+| `test/status-mutation-4-2.test.js` | NEW — 23 tests covering AC 1–5, including the NFR-2 latency floor |
+| `_bmad-output/implementation-artifacts/4-2-real-time-status-mutation-and-velocity-sync.md` | MODIFIED — Status, Dev Agent Record, File List, Change Log |
+| `_bmad-output/implementation-artifacts/sprint-status.yaml` | MODIFIED — story status → `review` |
+
+> `src/components/KanbanTab.jsx`, `src/story-statuses.js`, `src/story-priority.js`
+> and `server/index.js` carry uncommitted edits from Story 4.1 and from the
+> background-agent restart fix. None of them belong to this story.
+
+---
+
+## 9. Change Log
+
+| Date | Change |
+| --- | --- |
+| `2026-08-06` | Story drafted. |
+| `2026-08-07` | Optimistic mutation cycle landed in `src/App.jsx`; epic-bar alias fold in `OverviewTab.jsx`; `test/status-mutation-4-2.test.js` written against AC 1–5. |
+| `2026-08-07` | Added the AC 2 / NFR-2 `< 20ms` round-trip assertion, closing the last unenforced quantitative threshold. 23/23 story tests passing; 712/714 full suite (2 documented pre-existing failures); `vite build` clean. Status → `review`. |

@@ -1,0 +1,42 @@
+{
+  "$comment": "Background workflow-run vocabulary — the closed set of values server/runner.js writes to workflow_runs.status, and the notification indicator each one paints on a Kanban card (STORY-708). Read by server/run-status.js (CJS: the runner's terminal set and the API projections) and src/run-indicator.js (ESM: the dot). Edit this file to add a run state or restyle a dot; do not restate either list in code. `active: true` means an agent is still working, which is what makes the card's dot glow.",
+  "statuses": [
+    { "id": "PENDING", "label": "Queued", "active": true, "indicator": "running" },
+    { "id": "RUNNING", "label": "Running", "active": true, "indicator": "running" },
+    { "id": "COMPLETED", "label": "Completed", "active": false, "indicator": "completed" },
+    { "id": "FAILED", "label": "Failed", "active": false, "indicator": "failed" },
+    { "id": "CANCELLED", "label": "Cancelled", "active": false, "indicator": "cancelled" }
+  ],
+  "indicators": {
+    "running": {
+      "label": "Agent running",
+      "glow": true,
+      "dotClass": "bg-indigo-400 border-indigo-200/70"
+    },
+    "completed": {
+      "label": "Last run completed",
+      "glow": false,
+      "dotClass": "bg-emerald-400 border-emerald-200/60"
+    },
+    "failed": {
+      "label": "Last run failed",
+      "glow": false,
+      "dotClass": "bg-red-500 border-red-300/60"
+    },
+    "cancelled": {
+      "label": "Last run cancelled",
+      "glow": false,
+      "dotClass": "bg-slate-500 border-slate-300/50"
+    },
+    "unknown": {
+      "label": "Last run state unrecognised",
+      "glow": false,
+      "dotClass": "bg-amber-400 border-amber-200/60"
+    },
+    "idle": {
+      "label": "No background agent has run",
+      "glow": false,
+      "dotClass": ""
+    }
+  }
+}

@@ -2,7 +2,8 @@
 # Generated and updated by BMAD workflow engines
 
 generated_at: '2026-08-04T01:17:00Z'
-last_updated: '2026-08-06'
+last_updated: '2026-08-07'
+
 
 development_status:
   epic-1: in-progress
@@ -27,5 +28,10 @@ development_status:
   story-304-story-drawer-runner-selector-and-live-log-viewer: done
   story-705-filter-by-project: done
   epic-4: in-progress
-  4-1-4-column-drag-and-drop-kanban-board-ui: in-progress
-  4-2-real-time-status-mutation-and-velocity-sync: in-progress
+  4-1-4-column-drag-and-drop-kanban-board-ui: done
+  4-2-real-time-status-mutation-and-velocity-sync: review
+  epic-7: in-progress
+  story-702-cli-project-initialization-command-myvibe-init: review
+  epic-4940: in-progress
+  story-706-ability-to-close-epics: review
+  story-708-kanban-notification-icons: in-progress

@@ -118,7 +118,12 @@ export function computeOverviewMetrics({ stories, epics, sprints, invariants } =
         // `epic.id == null` short-circuits before the comparison: without it an
         // epic with no id matches every story whose `epic_id` is also undefined.
         const owned = epic.id == null ? [] : storyRows.filter((s) => String(s.epic_id) === String(epic.id));
-        const done = owned.filter((s) => s.status === 'DONE').length;
+        // `lane`, not a raw `s.status === 'DONE'`. The headline counts above
+        // fold the aliases (`COMPLETED`, `done`) and this bar did not, so a row
+        // the boot repair deliberately left drifted — or one /api/sql wrote
+        // directly — showed as finished in the Completed Stories card and as
+        // outstanding in the velocity chart, forever.
+        const done = owned.filter((s) => lane(s) === 'DONE').length;
         return {
             id: epic.id ?? epic.epic_key ?? `epic-${index}`,
             key: epic.epic_key || 'EPIC-?',

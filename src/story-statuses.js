@@ -70,3 +70,45 @@ export function defaultWorkflowFor(value) {
 export function labelFor(value) {
     return STATUS_BY_ID.get(resolveStatus(value)).label;
 }
+
+/**
+ * The lane `delta` places to the side of this one, or `null` at the ends.
+ *
+ * This is what the card's `←` / `→` buttons move a story into, so it is derived
+ * from `STATUS_OPTIONS` — the shared catalogue's own ordering — rather than a
+ * second hand-written list of transitions. Reordering the lanes in
+ * shared/story-statuses.json therefore reorders what the arrows do, and a lane
+ * added to the catalogue is automatically reachable by them.
+ *
+ * Returning `null` rather than clamping is deliberate: the caller renders a
+ * *disabled* button at the ends, so nudging a Completed story right cannot
+ * silently re-post the status it already has — which would be a no-op PUT that
+ * the server's status-change hook could still read as a transition.
+ */
+export function adjacentStatus(value, delta) {
+    if (!Number.isInteger(delta) || delta === 0) return null;
+    const index = STATUS_OPTIONS.findIndex((s) => s.id === resolveStatus(value));
+    const target = index + delta;
+    return target >= 0 && target < STATUS_OPTIONS.length ? STATUS_OPTIONS[target].id : null;
+}
+
+/**
+ * The status a move should PUT, or `null` when it should post nothing.
+ *
+ * Every control on a card — the drop, the `←`/`→` arrows and the Move-state
+ * `<select>` — asks this same question, so they share one answer rather than
+ * three near-identical guards.
+ *
+ * The null cases are not merely tidiness. `PUT /api/stories/:id` reads a status
+ * write as a *transition* and can launch the lane's agent for it, so dropping a
+ * card back on the lane it came from — the commonest miss-drag — must not post.
+ * The current status is compared after the same drift folding the lanes use, so
+ * a row stored as `ready-for-dev` dropped on READY_FOR_DEV is correctly a no-op,
+ * and a target outside the vocabulary is declined here instead of becoming a
+ * 400 from the API.
+ */
+export function statusChange(current, target) {
+    const next = normalizeStatus(target);
+    if (!next) return null;
+    return resolveStatus(current) === next ? null : next;
+}

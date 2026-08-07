@@ -9,6 +9,8 @@ import PersonaLogsTab from './components/PersonaLogsTab.jsx';
 import MasterPromptTab from './components/MasterPromptTab.jsx';
 import SqlConsoleTab from './components/SqlConsoleTab.jsx';
 import NewProjectModal from './components/NewProjectModal.jsx';
+import { resolveStatus } from './story-statuses.js';
+import { activeEpicStories, CLOSED_EPIC_STATUS } from './epic-status.js';
 
 /** Every entity endpoint falls back to the bootstrap project when none is selected. */
 export const DEFAULT_PROJECT_ID = 'proj_myvibe';
@@ -167,6 +169,172 @@ export async function postEntity(url, body, { fetchImpl, onSuccess } = {}) {
 }
 
 /**
+ * `stories` with one row's status replaced — the array both the optimistic move
+ * and its rollback paint (AC #1, AC #5).
+ *
+ * Only the moved row is rebuilt. Cloning the whole array row-by-row would
+ * re-render every card on the board for a one-card move, which is the stutter
+ * the < 50ms budget exists to prevent; and when nothing actually changes the
+ * *same* array comes back, so a no-op patch costs no render at all.
+ *
+ * `expected` is the guard the rollback needs and the forward move does not.
+ * Between the optimistic paint and a failure response, a refresh may have landed
+ * or the user may have dragged the card again — both spoke more recently than
+ * the request that failed, so the rollback stands down rather than resurrecting
+ * a lane the board has already moved past. The comparison folds separator drift
+ * (`resolveStatus`), because a re-read can hand back `ready-for-dev` for the
+ * `READY_FOR_DEV` that was posted and that is the same lane, not someone else's
+ * edit.
+ */
+export function applyStoryStatus(rows, storyId, status, expected) {
+    if (!Array.isArray(rows)) return [];
+    let changed = false;
+    const next = rows.map((row) => {
+        if (!row || typeof row !== 'object' || row.id !== storyId) return row;
+        if (expected !== undefined && resolveStatus(row.status) !== resolveStatus(expected)) return row;
+        if (row.status === status) return row;
+        changed = true;
+        return { ...row, status };
+    });
+    return changed ? next : rows;
+}
+
+/**
+ * The whole status mutation: paint the move, PUT it, then reconcile or roll back
+ * (AC #1 → #5).
+ *
+ * Extracted from the component for the same reason `postEntity` is — every
+ * branch (success, 400, offline, unparseable body, stale rollback) is reachable
+ * from the zero-dependency suite without a browser or a live server.
+ *
+ * The paint happens before the first `await`, so it lands in the same tick as
+ * the drop. That is what makes the < 50ms budget a property of the code rather
+ * than of the network: no request latency can sit between the gesture and the
+ * card arriving in its new lane.
+ *
+ * `onSuccess` fires ONLY on a 2xx. The row is on disk by then, but the
+ * `persona_logs` entry the write left behind (AD-6) and the sprint and epic
+ * counters it moved are not — only a re-read carries those, which is what keeps
+ * the Overview velocity figures in step (AC #4). Refreshing on a failure would
+ * paint unchanged data over the error and leave nothing to reveal it.
+ *
+ * @param {object}   deps
+ * @param {object[]} deps.rows       The stories array as the user saw it; the
+ *   original status is read from here, since the updater below cannot report it.
+ * @param {Function} deps.setStories React state setter, called with an updater.
+ * @param {Function} [deps.fetchImpl]
+ * @param {Function} [deps.onSuccess]
+ */
+export async function updateStoryStatus(storyId, status, { rows, setStories, fetchImpl, onSuccess } = {}) {
+    const doFetch = typeof fetchImpl === 'function' ? fetchImpl : (typeof fetch === 'function' ? fetch : null);
+    const patch = typeof setStories === 'function' ? setStories : () => {};
+    const previous = (Array.isArray(rows) ? rows : []).find((row) => row && typeof row === 'object' && row.id === storyId) || null;
+
+    // AC #1: the card lands here, before the request is even constructed.
+    patch((current) => applyStoryStatus(current, storyId, status));
+
+    // AC #5: the board must never keep claiming a status the database refused.
+    // A story the board does not hold has no original lane to restore — the PUT
+    // still goes out, because the database is the authority on whether the id
+    // exists, but a rollback would be inventing a status rather than undoing one.
+    const rollback = (message) => {
+        if (previous) patch((current) => applyStoryStatus(current, storyId, previous.status, status));
+        console.error('Failed to update story status:', message);
+        return { ok: false, error: message, data: null };
+    };
+
+    if (!doFetch) return rollback('No fetch implementation available');
+
+    // A body that is missing, empty or not JSON is not itself the failure — the
+    // status code already told us that — so it degrades to `null` and the code
+    // becomes the message.
+    const readJson = async (res) => {
+        if (!res || typeof res.json !== 'function') return null;
+        try {
+            return await res.json();
+        } catch (err) {
+            return null;
+        }
+    };
+
+    try {
+        const res = await doFetch(`/api/stories/${encodeURIComponent(storyId)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            // Only the status travels. A lane move must not overwrite the title,
+            // persona, agent or model the drawer may have just changed.
+            body: JSON.stringify({ status }),
+        });
+        const payload = await readJson(res);
+        if (!res.ok) return rollback((payload && payload.error) || `HTTP ${res.status}`);
+
+        if (typeof onSuccess === 'function') onSuccess();
+        // Endpoints answer the standard envelope { ok: true, data }; tolerate a
+        // bare row from a not-yet-migrated route, as `postEntity` does.
+        const hasData = payload && typeof payload === 'object' && 'data' in payload;
+        return { ok: true, error: null, data: hasData ? payload.data : payload };
+    } catch (err) {
+        return rollback(err?.message || 'Network request failed');
+    }
+}
+
+/**
+ * Closes an epic — STORY-706 AC #1.
+ *
+ * Only `status` travels. `PUT /api/epics/:id` patches whichever columns it is
+ * given, so sending the whole row back would let a close silently overwrite a
+ * title, summary or priority edited elsewhere since the page loaded. The value
+ * itself comes from `CLOSED_EPIC_STATUS` rather than a literal, so the status
+ * the button writes and the status the board filters on cannot drift apart.
+ *
+ * There is no optimistic paint here, unlike `updateStoryStatus`. A close
+ * *removes* every one of that epic's cards from the board, so painting it before
+ * the database has agreed would empty lanes that a rejected write then has to
+ * refill — far more jarring than the one refresh this costs. `onSuccess` fires
+ * only on a 2xx for the usual reason: refreshing after a failure would paint the
+ * unchanged row back over the error with nothing left to reveal it.
+ *
+ * `fetchImpl` is injected so the zero-dependency suite can drive every branch,
+ * matching `postEntity` and `updateStoryStatus`.
+ */
+export async function closeEpic(epicId, { fetchImpl, onSuccess } = {}) {
+    const doFetch = typeof fetchImpl === 'function' ? fetchImpl : (typeof fetch === 'function' ? fetch : null);
+    if (!doFetch) return { ok: false, error: 'No fetch implementation available', data: null };
+
+    // A body that is missing, empty or not JSON is not itself the failure — the
+    // status code already said so — and degrades to `null`, as above.
+    const readJson = async (res) => {
+        if (!res || typeof res.json !== 'function') return null;
+        try {
+            return await res.json();
+        } catch (err) {
+            return null;
+        }
+    };
+
+    try {
+        // Encoded: an id carrying `/` would otherwise open a second path segment
+        // and address a route nobody asked for.
+        const res = await doFetch(`/api/epics/${encodeURIComponent(epicId)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: CLOSED_EPIC_STATUS }),
+        });
+        const payload = await readJson(res);
+        if (!res.ok) {
+            return { ok: false, error: (payload && payload.error) || `Request failed with status ${res.status}`, data: null };
+        }
+        if (typeof onSuccess === 'function') onSuccess();
+        // The standard { ok: true, data } envelope; tolerate a bare row from a
+        // not-yet-migrated route, as `postEntity` does.
+        const hasData = payload && typeof payload === 'object' && 'data' in payload;
+        return { ok: true, error: null, data: hasData ? payload.data : payload };
+    } catch (err) {
+        return { ok: false, error: err?.message || 'Network request failed', data: null };
+    }
+}
+
+/**
  * @param {object}  props
  * @param {boolean} [props.initialLoading=true] Render seam. Effects never run
  *   during server rendering, so without this the loaded shell (landmarks, skip
@@ -255,20 +423,17 @@ export default function App({ initialLoading = true, initialData = null }) {
   }, []);
 
   // Handlers for Mutations
-  const handleUpdateStoryStatus = async (storyId, newStatus) => {
-    try {
-      const res = await fetch(`/api/stories/${storyId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      if (res.ok) {
-        refreshData();
-      }
-    } catch (err) {
-      console.error('Failed to update story status:', err);
-    }
-  };
+  //
+  // AC #1–#5: the drop repaints the board in this tick, the PUT follows, and the
+  // refresh that lands afterwards is what carries the audit entry the write left
+  // behind and the sprint/epic counters it moved. A rejected write puts the card
+  // back where it came from.
+  //
+  // `stories` — the raw array, not `scoped.stories` — is what is read and
+  // written: the scoped view is a filter of it, so patching the filtered copy
+  // would leave the state the whole dashboard reads holding the old lane.
+  const handleUpdateStoryStatus = (storyId, newStatus) =>
+    updateStoryStatus(storyId, newStatus, { rows: stories, setStories, onSuccess: refreshData });
 
   // The Kanban drawer used to PUT the agent/model change and patch its own copy
   // of the story, leaving this array — the one every surface reads — holding the
@@ -312,6 +477,16 @@ export default function App({ initialLoading = true, initialData = null }) {
   const handleCreateStory = (storyData) => createEntity('/api/stories', storyData, 'story');
 
   const handleCreateInvariant = (invData) => createEntity('/api/invariants', invData, 'invariant');
+
+  // STORY-706 AC #1. The refresh that follows is what carries the epic's new
+  // status onto every story row (`GET /api/stories` projects `epic_status`),
+  // which is what empties the epic's lanes on the board — so the close and the
+  // board filter are the same single re-read, not two states that can disagree.
+  const handleCloseEpic = async (epicId) => {
+    const result = await closeEpic(epicId, { onSuccess: refreshData });
+    if (!result.ok) console.error('Failed to close epic:', result.error);
+    return result;
+  };
 
   // AC #4: the freshly scaffolded project becomes the acting project, the whole
   // dashboard is re-read from SQLite, and the view returns to the metrics
@@ -411,7 +586,13 @@ export default function App({ initialLoading = true, initialData = null }) {
 
             {resolvedActiveTab === 'kanban' && (
               <KanbanTab
-                stories={scoped.stories}
+                // STORY-706 AC #2 — and only here. The filter is the board's
+                // alone: Overview still counts a closed epic's stories toward
+                // velocity (the work was done), and the Epics surface must keep
+                // listing them or the epic becomes unreachable. Filtering at the
+                // prop rather than inside KanbanTab keeps the lane counters
+                // honest for free, since they count the array they are handed.
+                stories={activeEpicStories(scoped.stories)}
                 onUpdateStoryStatus={handleUpdateStoryStatus}
                 onUpdateStoryAgentModel={handleUpdateStoryAgentModel}
                 onNewStoryClick={() => setActiveTab('epics')}
@@ -424,6 +605,7 @@ export default function App({ initialLoading = true, initialData = null }) {
                 stories={scoped.stories}
                 onCreateEpic={handleCreateEpic}
                 onCreateStory={handleCreateStory}
+                onCloseEpic={handleCloseEpic}
               />
             )}
 

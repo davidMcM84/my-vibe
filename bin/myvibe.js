@@ -141,79 +141,128 @@ switch (command) {
 
     case 'init': {
         printHeader();
-        let name = null;
-        let vision = null;
-        let customProjectId = null;
+
+        const INIT_USAGE = `Usage: myvibe init [--name <name>] [--vision <vision>] [--project-id <id>]
+
+  --name "Project Name"          Name of the project (defaults to current directory name)
+  --vision "Vision statement"    Project vision (optional)
+  --project-id <id>              Pin the project_id (optional, defaults to a UUID v4)`;
+
+        function initFail(message) {
+            console.error(`❌ ${message}\n\n${INIT_USAGE}`);
+            process.exit(1);
+        }
+
+        // Both `--flag value` and `--flag=value` are accepted (AC #5). A flag
+        // whose value is missing — end of argv, or immediately followed by
+        // another flag — is an error rather than a silent fall-through to the
+        // defaults, which is how `myvibe init --name` used to scaffold a
+        // directory-named project the caller never asked for.
+        const INIT_FLAGS = { '--name': 'name', '--vision': 'vision', '--project-id': 'projectId' };
+        const parsed = { name: null, vision: null, projectId: null };
 
         for (let i = 1; i < args.length; i++) {
             const arg = args[i];
-            const next = args[i + 1];
-            if (arg.startsWith('--name=')) {
-                name = arg.slice(7);
-            } else if (arg === '--name' && next && !next.startsWith('--')) {
-                name = next;
-                i++;
-            } else if (arg.startsWith('--vision=')) {
-                vision = arg.slice(9);
-            } else if (arg === '--vision' && next && !next.startsWith('--')) {
-                vision = next;
-                i++;
-            } else if (arg.startsWith('--project-id=')) {
-                customProjectId = arg.slice(13);
-            } else if (arg === '--project-id' && next && !next.startsWith('--')) {
-                customProjectId = next;
+            const eq = arg.indexOf('=');
+            const flag = eq === -1 ? arg : arg.slice(0, eq);
+            const key = INIT_FLAGS[flag];
+
+            if (!key) {
+                initFail(arg.startsWith('-')
+                    ? `Unknown option '${flag}' for 'myvibe init'.`
+                    : `Unexpected argument '${arg}' for 'myvibe init'. Options must be passed as flags.`);
+            }
+            if (parsed[key] !== null) initFail(`Option '${flag}' was supplied more than once.`);
+
+            let value;
+            if (eq !== -1) {
+                value = arg.slice(eq + 1);
+            } else {
+                value = args[i + 1];
+                if (value === undefined || value.startsWith('--')) {
+                    initFail(`Option '${flag}' requires a value.`);
+                }
                 i++;
             }
+            if (value.trim() === '') initFail(`Option '${flag}' requires a non-empty value.`);
+            parsed[key] = value.trim();
         }
 
         // Bare `myvibe init` defaults to directory name or fallback if root (AC #1)
-        if (!name || name.trim() === '') name = path.basename(process.cwd()) || 'myvibe-project';
+        const name = parsed.name || path.basename(process.cwd()) || 'myvibe-project';
+        const vision = parsed.vision;
 
         const db = getDb();
-        const projId = customProjectId || uuidv4();
+        const projId = parsed.projectId || uuidv4();
+
+        // Checked up front so the collision reads as a CLI error rather than the
+        // raw SqliteError the PRIMARY KEY would otherwise throw (AC #5). The
+        // INSERT below is still the real guard against a concurrent init.
+        if (parsed.projectId && db.prepare('SELECT 1 FROM projects WHERE id = ?').get(projId)) {
+            initFail(`A project with --project-id '${projId}' already exists in .vibe/project.db. Choose a different id.`);
+        }
+
         const sprintId = uuidv4();
         const epicId = uuidv4();
         const storyId = uuidv4();
-
-        db.prepare("INSERT INTO projects (id, name, vision, status) VALUES (?, ?, ?, 'ACTIVE')").run(projId, name, vision || `Initialized project ${name}`);
-        
-        db.prepare(`
-            INSERT INTO system_context (id, project_id, context_key, title, content_markdown)
-            VALUES (?, ?, 'PROJECT_CONTEXT', 'Project Context & Rules', ?)
-        `).run(uuidv4(), projId, `# ${name}\n\nVision: ${vision || 'N/A'}\n\nAll state persisted in .vibe/project.db`);
-
-        db.prepare(`
-            INSERT INTO sprints (id, project_id, name, goal, start_date, end_date, status)
-            VALUES (?, ?, 'Sprint 1: Bootstrap', ?, DATE('now'), DATE('now', '+14 days'), 'ACTIVE')
-        `).run(sprintId, projId, `Bootstrap ${name}`);
-
         const epicKey = 'EPIC-' + uuidv4().slice(0, 4).toUpperCase();
         const storyKey = 'STORY-' + uuidv4().slice(0, 4).toUpperCase();
+        const auditId = uuidv4();
 
-        db.prepare(`
-            INSERT INTO epics (id, project_id, epic_key, title, summary, priority, status)
-            VALUES (?, ?, ?, 'Project Initialization & Foundation', 'Set up project database context and core architecture', 1, 'IN_PROGRESS')
-        `).run(epicId, projId, epicKey);
+        // AD-6 / AC #4: the whole scaffold — project, context, sprint, epic,
+        // story, audit record and header — commits or rolls back as one unit, so
+        // a failure part-way through can never leave a half-seeded project behind
+        // for verification to find. Mirrors POST /api/projects/init.
+        try {
+            db.transaction(() => {
+                db.prepare("INSERT INTO projects (id, name, vision, status) VALUES (?, ?, ?, 'ACTIVE')").run(projId, name, vision || `Initialized project ${name}`);
 
-        // The runner selection comes from the catalogue, not from the stories
-        // column DEFAULT: `myvibe init` also runs against a .vibe/project.db that
-        // already exists, where that default is frozen at whatever the catalogue
-        // held when the file was first created.
-        db.prepare(`
-            INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model)
-            VALUES (?, ?, ?, ?, ?, 'Initial Setup & Architecture Validation', 'As a developer, I want project structure seeded in SQLite', 'Tables seeded', 'IN_PROGRESS', 'john', ?, ?)
-        `).run(storyId, projId, epicId, sprintId, storyKey, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT));
+                db.prepare(`
+                    INSERT INTO system_context (id, project_id, context_key, title, content_markdown)
+                    VALUES (?, ?, 'PROJECT_CONTEXT', 'Project Context & Rules', ?)
+                `).run(uuidv4(), projId, `# ${name}\n\nVision: ${vision || 'N/A'}\n\nAll state persisted in .vibe/project.db`);
 
-        const safeName = name.replace(/'/g, "''");
-        db.prepare(`
-            INSERT INTO persona_logs (id, project_id, persona_name, action_type, summary, sql_statements_executed)
-            VALUES (?, ?, 'john', 'INIT', ?, ?)
-        `).run(uuidv4(), projId, `Initialized new project '${name}' via CLI`, `INSERT INTO projects (${safeName})`);
+                db.prepare(`
+                    INSERT INTO sprints (id, project_id, name, goal, start_date, end_date, status)
+                    VALUES (?, ?, 'Sprint 1: Bootstrap', ?, DATE('now'), DATE('now', '+14 days'), 'ACTIVE')
+                `).run(sprintId, projId, `Bootstrap ${name}`);
 
-        db.prepare(`
-            INSERT INTO headers (id, project_id, header_key, title, subtitle, logo_url, navigation_links)
-            VALUES (?, ?, 'main_header', ?, ?, '/logo.svg', '["overview","kanban","epics","workflows","invariants","logs","prompt","sql"]')
-        `).run(uuidv4(), projId, name, vision || `Header for ${name}`);
+                db.prepare(`
+                    INSERT INTO epics (id, project_id, epic_key, title, summary, priority, status)
+                    VALUES (?, ?, ?, 'Project Initialization & Foundation', 'Set up project database context and core architecture', 1, 'IN_PROGRESS')
+                `).run(epicId, projId, epicKey);
+
+                // The runner selection comes from the catalogue, not from the stories
+                // column DEFAULT: `myvibe init` also runs against a .vibe/project.db that
+                // already exists, where that default is frozen at whatever the catalogue
+                // held when the file was first created.
+                db.prepare(`
+                    INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model)
+                    VALUES (?, ?, ?, ?, ?, 'Initial Setup & Architecture Validation', 'As a developer, I want project structure seeded in SQLite', 'Tables seeded', 'IN_PROGRESS', 'john', ?, ?)
+                `).run(storyId, projId, epicId, sprintId, storyKey, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT));
+
+                const safeName = name.replace(/'/g, "''");
+                db.prepare(`
+                    INSERT INTO persona_logs (id, project_id, persona_name, action_type, summary, sql_statements_executed)
+                    VALUES (?, ?, 'john', 'INIT', ?, ?)
+                `).run(auditId, projId, `Initialized new project '${name}' via CLI`, `INSERT INTO projects (${safeName})`);
+
+                db.prepare(`
+                    INSERT INTO headers (id, project_id, header_key, title, subtitle, logo_url, navigation_links)
+                    VALUES (?, ?, 'main_header', ?, ?, '/logo.svg', '["overview","kanban","epics","workflows","invariants","logs","prompt","sql"]')
+                `).run(uuidv4(), projId, name, vision || `Header for ${name}`);
+            })();
+        } catch (err) {
+            // The pre-check above catches the ordinary duplicate; this covers an
+            // id taken between the check and the INSERT, and keeps every other
+            // seed failure to one readable line instead of a stack trace.
+            if (/UNIQUE constraint failed: projects\.id/.test(err.message)) {
+                initFail(`A project with --project-id '${projId}' already exists in .vibe/project.db. Choose a different id.`);
+            }
+            console.error(`❌ Initialization failed and was rolled back — no partial project was written.`);
+            console.error(`   ${err.message}`);
+            process.exit(1);
+        }
 
         const myVibePath = db.regeneratePromptBridge(db);
 
@@ -224,6 +273,28 @@ switch (command) {
         console.log(`📌 Created Sprint: ${sprintId}`);
         console.log(`📌 Created Epic: ${epicKey} (${epicId})`);
         console.log(`📌 Created Story: ${storyKey} (${storyId})`);
+
+        // AC #2: seeding is not the same claim as seeded. Verification re-reads
+        // the committed database and reports per check what it actually found.
+        const { verifyProjectSeed, formatVerificationReport } = require('../server/init-verifier.js');
+        const verification = verifyProjectSeed(db, projId);
+
+        console.log(`\n🔎 Verifying seeded SQLite state for ${projId}:`);
+        console.log(formatVerificationReport(verification));
+
+        // inv_2 / AD-6: the audit trail records what was verified, not just what
+        // was written. Appended to the INIT row rather than logged separately so
+        // the outcome stays attached to the init it describes.
+        const outcome = verification.ok
+            ? `verification passed (${verification.checks.length}/${verification.checks.length} checks)`
+            : `verification FAILED (${verification.failures.length}/${verification.checks.length} checks failed: ${verification.failures.map(f => f.name).join(', ')})`;
+        db.prepare("UPDATE persona_logs SET summary = summary || ' — ' || ? WHERE id = ?").run(outcome, auditId);
+
+        // AC #3: a half-seeded project must not exit 0 and look like a success.
+        if (!verification.ok) {
+            console.error(`\n❌ 'myvibe init' completed but verification failed for project ${projId}. See the failing checks above.`);
+            process.exitCode = 1;
+        }
         break;
     }
 
