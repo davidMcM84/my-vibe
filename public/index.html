@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MyVibe BMAD Web Dashboard - Workflows</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-container">
+    <!-- Header Navbar -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-icon">⚡</div>
+        <div class="brand-text">
+          <h1>MyVibe BMAD</h1>
+          <span class="brand-subtitle">Interactive Web Dashboard</span>
+        </div>
+      </div>
+      
+      <nav class="nav-tabs">
+        <button class="nav-btn active" data-tab="workflows-tab">
+          <span class="nav-icon">🧩</span> Workflows <span class="badge" id="skills-count-badge">49</span>
+        </button>
+        <button class="nav-btn" data-tab="epics-kanban-tab">
+          <span class="nav-icon">📋</span> Epics & Stories
+        </button>
+        <button class="nav-btn" data-tab="context-tab">
+          <span class="nav-icon">📊</span> DB Context Inspector
+        </button>
+        <button class="nav-btn" data-tab="runs-tab">
+          <span class="nav-icon">📜</span> Execution Logs
+        </button>
+      </nav>
+
+      <div class="header-status">
+        <div class="header-project-group">
+          <label for="project-switcher" class="project-switcher-label">Project:</label>
+          <select id="project-switcher" class="project-switcher-select">
+            <option value="proj_myvibe">proj_myvibe (MyVibe Framework)</option>
+          </select>
+          <button id="open-new-project-modal-btn" class="btn btn-primary btn-sm">+ New Project</button>
+        </div>
+        <div class="header-theme-group">
+          <label for="theme-switcher" class="theme-switcher-label">Theme:</label>
+          <select id="theme-switcher" class="theme-switcher-select">
+            <option value="dark">Dark 🌙</option>
+            <option value="light">Light ☀️</option>
+            <option value="dracula">Dracula 🧛</option>
+            <option value="high-contrast">High Contrast 👁️</option>
+          </select>
+        </div>
+        <div class="db-status-pill">
+          <span class="status-dot online"></span>
+          <span class="status-text">SQLite: .vibe/project.db</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content Body -->
+    <main class="app-main">
+      <!-- TAB 1: WORKFLOWS TAB -->
+      <section id="workflows-tab" class="tab-content active">
+        <div class="tab-header">
+          <div>
+            <h2>BMAD Workflows & Skills Grid</h2>
+            <p class="tab-desc">Browse, search, inspect dynamic system prompts, and execute all 49 DB-backed BMAD workflows directly from SQLite context.</p>
+          </div>
+          <div class="quick-stats">
+            <div class="stat-pill"><span class="stat-num" id="total-skills-num">49</span> Skills</div>
+            <div class="stat-pill"><span class="stat-num" id="active-epics-num">7</span> Epics</div>
+            <div class="stat-pill"><span class="stat-num" id="invariants-num">4</span> Invariants</div>
+          </div>
+        </div>
+
+        <!-- Filter & Search Controls -->
+        <div class="controls-card">
+          <div class="search-box">
+            <span class="search-icon">🔍</span>
+            <input type="text" id="skill-search" placeholder="Search 49 skills by name, persona, role, or keywords..." autocomplete="off">
+            <button id="clear-search" class="btn-text" style="display:none;">Clear</button>
+          </div>
+
+          <div class="filter-group">
+            <div class="filter-item">
+              <label for="persona-filter">Persona</label>
+              <select id="persona-filter">
+                <option value="ALL">All Personas</option>
+                <option value="john">@john (Lead Dev)</option>
+                <option value="maria">@maria (Product Mgr)</option>
+                <option value="bob">@bob (Architect)</option>
+                <option value="dev">@dev (Developer)</option>
+                <option value="qa">@qa (Test Engineer)</option>
+              </select>
+            </div>
+
+            <div class="filter-item">
+              <label for="role-filter">Role</label>
+              <select id="role-filter">
+                <option value="ALL">All Roles</option>
+                <option value="Architect">Architect</option>
+                <option value="Lead">Lead Developer</option>
+                <option value="Product">Product / Story</option>
+                <option value="QA">QA / Testing</option>
+              </select>
+            </div>
+
+            <div class="view-toggle">
+              <button id="grid-view-btn" class="toggle-btn active" title="Grid View">📱</button>
+              <button id="list-view-btn" class="toggle-btn" title="List View">📄</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Skills Grid Container -->
+        <div class="skills-results-info">
+          <span id="results-count">Showing 49 of 49 skills</span>
+        </div>
+
+        <div id="skills-grid" class="skills-grid">
+          <div class="loading-state">
+            <div class="spinner"></div>
+            <p>Loading 49 skill definitions from SQLite database...</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: EPICS & STORIES / KANBAN TAB -->
+      <section id="epics-kanban-tab" class="tab-content">
+        <div class="tab-header">
+          <div>
+            <h2>Epics Management & Active Kanban Board</h2>
+            <p class="tab-desc">Close completed epics and view active epic stories filtered in real time on the Kanban board.</p>
+          </div>
+          <button id="refresh-epics-btn" class="btn btn-secondary">🔄 Refresh Epics & Kanban</button>
+        </div>
+
+        <div class="epics-management-card">
+          <div class="section-title-bar">
+            <h3>Epics & Stories Overview</h3>
+            <span class="sub-pill" id="epics-count-badge">8 Epics Total</span>
+          </div>
+          <div id="epics-grid" class="epics-cards-grid">
+            <div class="loading-state">
+              <div class="spinner"></div>
+              <p>Loading epics and story metrics from SQLite...</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="kanban-section">
+          <div class="section-title-bar">
+            <h3>Active Epics Kanban Board</h3>
+            <span class="filter-indicator-chip">Filtering: Active Epics Only (COMPLETE epics excluded)</span>
+          </div>
+          <div class="kanban-board">
+            <div class="kanban-column" id="col-backlog">
+              <div class="column-header">
+                <span class="col-title">📥 Backlog</span>
+                <span class="col-count" id="count-backlog">0</span>
+              </div>
+              <div class="column-body" id="cards-backlog"></div>
+            </div>
+            <div class="kanban-column" id="col-todo">
+              <div class="column-header">
+                <span class="col-title">📋 To Do</span>
+                <span class="col-count" id="count-todo">0</span>
+              </div>
+              <div class="column-body" id="cards-todo"></div>
+            </div>
+            <div class="kanban-column" id="col-in-progress">
+              <div class="column-header">
+                <span class="col-title">⚙️ In Progress</span>
+                <span class="col-count" id="count-in-progress">0</span>
+              </div>
+              <div class="column-body" id="cards-in-progress"></div>
+            </div>
+            <div class="kanban-column" id="col-done">
+              <div class="column-header">
+                <span class="col-title">✅ Done</span>
+                <span class="col-count" id="count-done">0</span>
+              </div>
+              <div class="column-body" id="cards-done"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: DB CONTEXT INSPECTOR TAB -->
+      <section id="context-tab" class="tab-content">
+        <div class="tab-header">
+          <div>
+            <h2>Live Database Context Inspector</h2>
+            <p class="tab-desc">Inspect real-time project state injected into all 49 BMAD workflow prompts (proj_myvibe).</p>
+          </div>
+          <button id="refresh-context-btn" class="btn btn-secondary">🔄 Refresh DB Context</button>
+        </div>
+
+        <div class="context-grid">
+          <!-- Summary Cards -->
+          <div class="context-card metrics-card">
+            <h3>Project Metrics Summary</h3>
+            <div class="metrics-list" id="context-metrics-summary">
+              <div class="metric-item">
+                <span class="label">Project ID</span>
+                <span class="val font-mono" id="ctx-project-id">proj_myvibe</span>
+              </div>
+              <div class="metric-item">
+                <span class="label">Active Epics</span>
+                <span class="val highlight" id="ctx-epics-count">7 Epics</span>
+              </div>
+              <div class="metric-item">
+                <span class="label">Total Stories</span>
+                <span class="val highlight" id="ctx-stories-count">29 Stories</span>
+              </div>
+              <div class="metric-item">
+                <span class="label">Architecture Invariants</span>
+                <span class="val highlight" id="ctx-invariants-count">4 Rules</span>
+              </div>
+            </div>
+            
+            <h4 class="sub-heading">Stories Breakdown</h4>
+            <div class="stories-breakdown-chips" id="ctx-stories-breakdown">
+              <!-- Rendered via JS -->
+            </div>
+          </div>
+
+          <!-- Active Epics List -->
+          <div class="context-card">
+            <h3>Active Epics (7)</h3>
+            <div class="epics-list" id="ctx-epics-list">
+              <!-- Rendered via JS -->
+            </div>
+          </div>
+
+          <!-- Architecture Invariants List -->
+          <div class="context-card full-width">
+            <h3>Architecture Invariants (4)</h3>
+            <div class="invariants-list" id="ctx-invariants-list">
+              <!-- Rendered via JS -->
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: EXECUTION LOGS TAB -->
+      <section id="runs-tab" class="tab-content">
+        <div class="tab-header">
+          <div>
+            <h2>Workflow Execution Runs & Audit Logs</h2>
+            <p class="tab-desc">Live records of executed BMAD workflows from SQLite workflow_runs & persona_logs tables.</p>
+          </div>
+          <button id="refresh-runs-btn" class="btn btn-secondary">🔄 Refresh Logs</button>
+        </div>
+
+        <div class="runs-container">
+          <div class="runs-list-panel">
+            <h3>Recent Workflow Executions</h3>
+            <div id="runs-list" class="runs-list">
+              <!-- Rendered via JS -->
+            </div>
+          </div>
+
+          <div class="runs-detail-panel">
+            <div class="panel-header">
+              <h3 id="run-detail-title">Execution Terminal & Logs</h3>
+              <span id="run-detail-status" class="status-chip">SELECT A RUN</span>
+            </div>
+            <pre id="run-log-output" class="terminal-box">Click on a workflow execution entry on the left to inspect detailed logs and persona audit records.</pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: WORKFLOW EXECUTION PREVIEW & RUNNER -->
+  <div id="preview-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="modal-badge font-mono" id="modal-skill-name">bmad-dev-story</span>
+          <h2 id="modal-title">Workflow Execution Preview</h2>
+        </div>
+        <button id="modal-close-btn" class="modal-close">✕</button>
+      </div>
+
+      <div class="modal-tabs">
+        <button class="modal-tab-btn active" data-modaltab="modal-assembled">Assembled System Prompt</button>
+        <button class="modal-tab-btn" data-modaltab="modal-context">Injected DB Context</button>
+        <button class="modal-tab-btn" data-modaltab="modal-raw">Skill Definition & Raw Prompt</button>
+        <button class="modal-tab-btn" data-modaltab="modal-cli">CLI Execution Command</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Assembled Prompt View -->
+        <div id="modal-assembled" class="modal-tab-content active">
+          <div class="prompt-meta-bar">
+            <span class="meta-item">Persona: <strong id="modal-persona">@john</strong></span>
+            <span class="meta-item">Role: <strong id="modal-role">Lead Developer</strong></span>
+            <span class="meta-item">Prompt Size: <strong id="modal-prompt-size">0 chars</strong></span>
+          </div>
+          <pre id="modal-prompt-text" class="code-preview-box">Loading assembled dynamic prompt...</pre>
+        </div>
+
+        <!-- Injected Context View -->
+        <div id="modal-context" class="modal-tab-content">
+          <div id="modal-context-details" class="context-preview-box">
+            <!-- Rendered dynamically -->
+          </div>
+        </div>
+
+        <!-- Raw Skill Definition View -->
+        <div id="modal-raw" class="modal-tab-content">
+          <div class="raw-skill-details" id="modal-raw-details">
+            <!-- Rendered dynamically -->
+          </div>
+        </div>
+
+        <!-- CLI Command View -->
+        <div id="modal-cli" class="modal-tab-content">
+          <p class="section-desc">You can trigger this workflow using the MyVibe CLI command below:</p>
+          <div class="cli-command-box">
+            <code id="modal-cli-cmd">myvibe run bmad-dev-story --story STORY-603</code>
+            <button id="copy-cli-btn" class="btn btn-secondary btn-sm">📋 Copy</button>
+          </div>
+        </div>
+
+        <!-- Execution Runner Output -->
+        <div id="execution-runner-box" class="execution-runner-box" style="display: none;">
+          <div class="runner-header">
+            <span>⚡ Live Execution Runner Output</span>
+            <span id="runner-status-chip" class="status-chip running">RUNNING</span>
+          </div>
+          <pre id="runner-log-text" class="terminal-box sm">Executing workflow...</pre>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <div class="input-inline">
+          <label for="modal-story-key">Target Story Key:</label>
+          <input type="text" id="modal-story-key" value="STORY-603" placeholder="STORY-603">
+        </div>
+        <div class="footer-actions">
+          <button id="dry-run-btn" class="btn btn-secondary">⚡ Dry Run</button>
+          <button id="execute-workflow-btn" class="btn btn-primary">🚀 Execute Workflow</button>
+        </div>
+      </div>
+    </div>
+  <!-- MODAL: NEW PROJECT INITIALIZATION -->
+  <div id="new-project-modal" class="modal-backdrop">
+    <div class="modal-box modal-box-sm">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="modal-badge font-mono">bmad-project-init</span>
+          <h2>Initialize New Project</h2>
+        </div>
+        <button id="new-project-modal-close-btn" class="modal-close">✕</button>
+      </div>
+
+      <form id="new-project-form" class="modal-form">
+        <div class="modal-body">
+          <p class="section-desc">Create a new DB-backed BMAD project in SQLite (.vibe/project.db) with seeded epics, system context, and architecture invariants.</p>
+          
+          <div class="form-group">
+            <label for="new-project-id">Project ID</label>
+            <input type="text" id="new-project-id" class="form-control font-mono" placeholder="proj_my_app" required>
+            <span class="form-help">Unique identifier for SQLite foreign keys.</span>
+          </div>
+
+          <div class="form-group">
+            <label for="new-project-name">Project Name</label>
+            <input type="text" id="new-project-name" class="form-control" placeholder="My Vibe Application" required>
+          </div>
+
+          <div class="form-group">
+            <label for="new-project-vision">Vision & Scope Description</label>
+            <textarea id="new-project-vision" class="form-control" rows="3" placeholder="Describe the mission, vision, and core architecture of this project..."></textarea>
+          </div>
+
+          <div class="form-group">
+            <label for="new-project-persona">Lead Persona</label>
+            <select id="new-project-persona" class="form-control">
+              <option value="john">@john (Lead Architect & Product)</option>
+              <option value="maria">@maria (Product Manager)</option>
+              <option value="bob">@bob (Lead System Architect)</option>
+              <option value="dev">@dev (Lead Developer)</option>
+            </select>
+          </div>
+
+          <div id="new-project-status" class="form-status-msg" style="display: none;"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="new-project-cancel-btn" class="btn btn-secondary">Cancel</button>
+          <button type="submit" id="init-project-btn" class="btn btn-primary">🚀 Initialize Project</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

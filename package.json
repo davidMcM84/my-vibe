@@ -1,0 +1,19 @@
+{
+  "name": "scratch",
+  "version": "1.0.0",
+  "description": "",
+  "main": "src/server.js",
+  "bin": {
+    "myvibe": "./bin/myvibe.js"
+  },
+  "scripts": {
+    "test": "node test_cli_engine.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "express": "^5.2.1"
+  }
+}

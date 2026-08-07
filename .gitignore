@@ -1,0 +1,14 @@
+node_modules/
+.DS_Store
+*.log
+scratch/
+
+# Temporary migration & inspection runner scripts
+execute_*.py
+check_*.py
+inspect_*.py
+update_dbs.py
+verify_*.py
+run_*.py
+sample_*.py
+bmad_create_story_prompt.txt
