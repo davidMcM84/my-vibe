@@ -41,6 +41,7 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('./db');
 const { DEFAULT_AGENT, DEFAULT_MODEL, defaultModelFor } = require('./model-catalog');
 const { createStreamJsonFormatter } = require('./agent-stream');
+const { TERMINAL_RUN_STATUSES } = require('./run-status');
 
 // Taken from shared/runner-catalog.json rather than retyped: the catalogue is
 // the single source of truth for agent and model ids, and a literal here would
@@ -51,7 +52,10 @@ const DEFAULT_RUNNER_MODEL = DEFAULT_MODEL;
 const DEFAULT_WORKFLOW = 'bmad-dev-story';
 
 // A run is finished when it reaches one of these; the SSE route closes on them.
-const TERMINAL_STATUSES = Object.freeze(['COMPLETED', 'FAILED', 'CANCELLED']);
+// Derived from shared/run-statuses.json rather than retyped (STORY-708): a
+// status added to the catalogue but not to a literal here would be treated as
+// still-live by the stream forever.
+const TERMINAL_STATUSES = TERMINAL_RUN_STATUSES;
 
 // A headless agent session can legitimately run for a long time, but never
 // forever — an abandoned child would hold a slot and a pipe open indefinitely.
@@ -679,6 +683,19 @@ async function triggerWorkflowRun({
         `${stamp()} Queued /${workflow} for ${story.story_key} on ${agent} (${model}).\n`,
     );
 
+    return executeWorkflowRun(runId, story, {
+        workflow,
+        agent,
+        model,
+        targetProject,
+        timeoutMs,
+    });
+}
+
+/**
+ * Spawns and manages the execution process for a workflow run that is set to RUNNING.
+ */
+async function executeWorkflowRun(runId, story, { workflow, agent, model, targetProject, timeoutMs }) {
     // An escape hatch for CI and for anyone who wants the automation map wired
     // up without a Kanban drag launching a billable agent.
     if (isEnabledFlag(process.env.MYVIBE_RUNNER_DISABLED)) {
@@ -739,7 +756,7 @@ async function triggerWorkflowRun({
                 ...process.env,
                 MYVIBE_RUN_ID: runId,
                 MYVIBE_PROJECT_ID: targetProject,
-                MYVIBE_STORY_ID: storyId,
+                MYVIBE_STORY_ID: story.id,
                 MYVIBE_STORY_KEY: story.story_key,
                 MYVIBE_WORKFLOW: workflow,
                 // A spawned agent driving this same API must not cascade into
@@ -814,6 +831,44 @@ async function triggerWorkflowRun({
     return readRun(runId);
 }
 
+/**
+ * Scans workflow_runs for records with status 'PENDING', transitions them to
+ * 'RUNNING', and executes their agent child processes.
+ *
+ * @returns {Promise<Array<object>>} Array of executed run records
+ */
+async function processPendingRuns() {
+    const pending = db.prepare("SELECT * FROM workflow_runs WHERE status = 'PENDING' ORDER BY created_at ASC").all();
+    const results = [];
+
+    for (const run of pending) {
+        if (activeRuns.has(run.id)) continue;
+
+        const updateResult = db.prepare(
+            "UPDATE workflow_runs SET status = 'RUNNING', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'PENDING'",
+        ).run(run.id);
+
+        if (updateResult.changes === 0) continue;
+
+        const story = db.prepare('SELECT * FROM stories WHERE id = ?').get(run.story_id);
+        if (!story) {
+            finalizeRun(run.id, 'FAILED', `${stamp()} Story '${run.story_id}' not found.\n`);
+            continue;
+        }
+
+        const runRecord = await executeWorkflowRun(run.id, story, {
+            workflow: run.workflow_name,
+            agent: run.runner_agent,
+            model: run.runner_model,
+            targetProject: run.project_id,
+        });
+
+        results.push(runRecord);
+    }
+
+    return results;
+}
+
 /** Terminates a live run. Returns false if it was already finished or unknown. */
 function cancelWorkflowRun(runId, { sync = false } = {}) {
     const state = activeRuns.get(runId);
@@ -846,6 +901,7 @@ function hasActiveRuns() {
 
 module.exports = {
     triggerWorkflowRun,
+    processPendingRuns,
     cancelWorkflowRun,
     cancelAllRuns,
     activeRunIds,
