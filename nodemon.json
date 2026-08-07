@@ -1,0 +1,23 @@
+{
+  "watch": [
+    "server"
+  ],
+  "ext": "js,json,mjs,cjs",
+  "ignore": [
+    "server/db.js",
+    ".vibe/*",
+    "_bmad-output/*",
+    "src/*",
+    "dist/*",
+    "test/*",
+    "docs/*",
+    ".agent/*",
+    ".agents/*",
+    ".bmad-loop/*",
+    "node_modules/*",
+    "*.db",
+    "*.db-journal",
+    "*.sqlite",
+    "*.log"
+  ]
+}

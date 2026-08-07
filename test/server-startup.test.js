@@ -9,19 +9,24 @@ const ROOT = path.join(__dirname, '..');
 const CLEAN_PORTS = path.join(ROOT, 'scripts', 'clean-ports.js');
 const SERVER_ENTRY = path.join(ROOT, 'server', 'index.js');
 const PID_PATH = path.join(ROOT, '.vibe', 'server.pid');
-const PORT = 3001;
+const PORT = process.env.TEST_PORT ? parseInt(process.env.TEST_PORT, 10) : 3999;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 const children = [];
 
 function spawnChild(args, opts = {}) {
-    const child = spawn(process.execPath, args, { cwd: ROOT, ...opts });
+    const env = { ...process.env, PORT: String(PORT), ...(opts.env || {}) };
+    const child = spawn(process.execPath, args, { cwd: ROOT, ...opts, env });
     children.push(child);
     return child;
 }
 
 function runCleanPorts() {
-    return spawnSync(process.execPath, [CLEAN_PORTS], { cwd: ROOT, encoding: 'utf-8' });
+    return spawnSync(process.execPath, [CLEAN_PORTS], {
+        cwd: ROOT,
+        encoding: 'utf-8',
+        env: { ...process.env, CLEAN_PORTS: String(PORT) },
+    });
 }
 
 function waitForExit(child, timeoutMs = 5000) {
@@ -87,8 +92,8 @@ describe('scripts/clean-ports.js (AC #1, #2)', () => {
         assert.ok(!fs.existsSync(PID_PATH), 'pid file should still be absent');
     });
 
-    test('kills a process bound to port 3001 and removes stale server.pid', async () => {
-        // Occupy port 3001 with a disposable child process
+    test('kills a process bound to port and removes stale server.pid', async () => {
+        // Occupy test port with a disposable child process
         const occupier = spawnChild(['-e',
             `require('net').createServer().listen(${PORT}, '127.0.0.1', () => console.log('OCCUPIED'));` +
             `setTimeout(() => {}, 60000);`
@@ -108,7 +113,7 @@ describe('scripts/clean-ports.js (AC #1, #2)', () => {
         const result = runCleanPorts();
         assert.strictEqual(result.status, 0, `expected exit 0, got ${result.status}\n${result.stderr}`);
         assert.ok(!fs.existsSync(PID_PATH), 'stale server.pid must be removed');
-        assert.ok(await waitForPortFree(PORT), 'port 3001 must be free after cleanup');
+        assert.ok(await waitForPortFree(PORT), `port ${PORT} must be free after cleanup`);
         await waitForExit(occupier).catch(() => occupier.kill());
     });
 });
@@ -116,7 +121,7 @@ describe('scripts/clean-ports.js (AC #1, #2)', () => {
 describe('Express server boot & health (AC #3, #4, #5)', () => {
     let server;
 
-    test('boots on port 3001 and writes .vibe/server.pid', async () => {
+    test('boots on port and writes .vibe/server.pid', async () => {
         runCleanPorts(); // mirror the real predev lifecycle
         server = spawnChild([SERVER_ENTRY]);
         server.stderr.on('data', d => process.stderr.write(`[server] ${d}`));
@@ -168,7 +173,21 @@ describe('Express server boot & health (AC #3, #4, #5)', () => {
         const result = runCleanPorts();
         assert.strictEqual(result.status, 0);
         await waitForExit(server).catch(() => server.kill());
-        assert.ok(await waitForPortFree(PORT), 'port 3001 must be free after cleanup');
+        assert.ok(await waitForPortFree(PORT), `port ${PORT} must be free after cleanup`);
         assert.ok(!fs.existsSync(PID_PATH), 'server.pid must be removed by cleanup');
     });
 });
+
+describe('nodemon configuration (fix story termination)', () => {
+    test('nodemon.json exists and strictly scopes watch to server/ with proper ignores', () => {
+        const nodemonPath = path.join(ROOT, 'nodemon.json');
+        assert.ok(fs.existsSync(nodemonPath), 'nodemon.json must exist in repository root');
+        const config = JSON.parse(fs.readFileSync(nodemonPath, 'utf-8'));
+        assert.deepStrictEqual(config.watch, ['server'], 'nodemon watch must be scoped only to server');
+        assert.ok(Array.isArray(config.ignore), 'nodemon ignore must be an array');
+        assert.ok(config.ignore.includes('_bmad-output/*'), 'nodemon must ignore _bmad-output/*');
+        assert.ok(config.ignore.includes('.vibe/*'), 'nodemon must ignore .vibe/*');
+        assert.ok(config.ignore.includes('src/*'), 'nodemon must ignore src/*');
+    });
+});
+

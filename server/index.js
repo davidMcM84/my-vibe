@@ -6,11 +6,12 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('./db');
 const { isDDL } = require('./prompt-generator');
 const { triggerWorkflowRun, runnerEvents, cancelAllRuns, TERMINAL_STATUSES } = require('./runner');
-const { DEFAULT_AGENT, defaultModelFor, isKnownModel, readRunnerAgent, readRunnerModel } = require('./model-catalog');
+const { DEFAULT_AGENT, defaultModelFor, isKnownModel, resolveAgentId, resolveModelId, readRunnerAgent, readRunnerModel } = require('./model-catalog');
 const { STATUS_IDS, DEFAULT_STATUS, normalizeStatus } = require('./story-statuses');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
+process.env.MYVIBE_SERVER_PID = String(process.pid);
 
 app.use(cors());
 app.use(express.json());
@@ -564,14 +565,34 @@ app.put('/api/epics/:id', (req, res) => {
 // --- 4. STORIES ---
 app.get('/api/stories', (req, res) => {
     try {
+        // `?project_id=` scopes the board to one project, the same way
+        // /api/sprints, /api/epics, /api/invariants and /api/persona-logs
+        // already do; omitting it keeps answering the whole table.
+        const project = readQueryParam(req.query, 'project_id');
+        if (project.error) return sendErr(res, 400, project.error);
+
+        // A story's owning project is its own project_id when set and its
+        // parent epic's otherwise — stories.project_id arrived in a later
+        // migration and is still NULL on rows written before it (see db.js).
+        // COALESCE is the resolution storyProjectId() already uses for audit
+        // writes, so the board and the audit trail can never disagree about
+        // who owns a story. A story with neither is owned by no project and
+        // is therefore excluded from every filtered answer rather than
+        // leaking into all of them.
+        const where = project.value ? 'WHERE COALESCE(s.project_id, e.project_id) = ?' : '';
+        const params = project.value ? [project.value] : [];
+
         // LEFT JOIN so a story whose epic was removed still lists (with null
-        // epic metadata) rather than silently vanishing from the board
+        // epic metadata) rather than silently vanishing from the board.
+        // `epic_project_id` is projected so a client holding the response can
+        // apply the identical COALESCE without re-reading the epics table.
         const stories = db.prepare(`
-            SELECT s.*, e.epic_key, e.title as epic_title
+            SELECT s.*, e.epic_key, e.title as epic_title, e.project_id as epic_project_id
             FROM stories s
             LEFT JOIN epics e ON s.epic_id = e.id
+            ${where}
             ORDER BY s.created_at ASC
-        `).all();
+        `).all(...params);
         sendOk(res, stories);
     } catch (err) {
         sendErr(res, 500, err.message);
@@ -768,14 +789,27 @@ app.put('/api/stories/:id', (req, res) => {
                 // together: taking the agent from the story and the model from the
                 // stage config would pair two rows that were never validated
                 // against each other.
-                const runnerAgent = updatedStory.assigned_agent || cfg.runner_agent || DEFAULT_AGENT;
+                //
+                // Both are read through the catalogue rather than spawned raw,
+                // exactly as the card badge reads them (src/runner-catalog.js).
+                // The mutation above only validates fields the request actually
+                // carried — a lane move sends `{status}` alone, so `readRunnerAgent`
+                // hands back the stored value untouched — and seeded invariant
+                // inv_2 tells agents to change state with SQL UPDATE, which /api/sql
+                // and vibe_execute_sql both honour without passing through here at
+                // all. Until the next boot repair folds it, the column can hold an
+                // id the board never offered; spawning it launched a run that could
+                // only fail with RUNNER_UNKNOWN_AGENT, under a name the card was
+                // simultaneously drawing as `antigravity`.
+                const runnerAgent = resolveAgentId(updatedStory.assigned_agent || cfg.runner_agent);
                 const storedModel = updatedStory.assigned_agent ? updatedStory.assigned_model : cfg.runner_model;
+                const runnerModel = resolveModelId(storedModel, runnerAgent);
                 triggerWorkflowRun({
                     projectId,
                     storyId: updatedStory.id,
                     workflowName: cfg.workflow_name,
                     runnerAgent,
-                    runnerModel: storedModel || defaultModelFor(runnerAgent),
+                    runnerModel,
                 }).catch((e) => console.error('Failed auto-trigger workflow run:', e.message));
             }
         }
@@ -1517,3 +1551,5 @@ function shutdown() {
 process.on('exit', shutdown);
 process.on('SIGINT', () => { shutdown(); process.exit(0); });
 process.on('SIGTERM', () => { shutdown(); process.exit(0); });
+process.once('SIGUSR2', () => { shutdown(); process.kill(process.pid, 'SIGUSR2'); });
+
