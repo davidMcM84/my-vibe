@@ -675,7 +675,7 @@ describe('dashboard shell :: project switcher and quick actions', () => {
     test('no projects: the select is omitted but the shell is intact', { timeout: RUNTIME_TIMEOUT }, async () => {
         const { TABS } = await loadRuntime();
         const html = await renderHeader({ projects: [], currentProjectId: '' });
-        assert.strictEqual(countMatches(html, /<select/g), 0);
+        assert.strictEqual(countMatches(html, /id="header-project-select"/g), 0);
         assert.strictEqual(countMatches(html, /role="tab"/g), 2 * TABS.length);
         assert.ok(html.includes('MyVibe'));
         assert.ok(html.includes('New Project') && html.includes('New Story'));
@@ -693,24 +693,26 @@ describe('dashboard shell :: project switcher and quick actions', () => {
 
     test('malformed project rows never break the switcher', { timeout: RUNTIME_TIMEOUT }, async () => {
         const html = await renderHeader({ projects: [{ id: 'p1' }, { name: 'No id' }], currentProjectId: 'p1' });
-        assert.strictEqual(countMatches(html, /<option/g), 2);
+        // 2 project options + 4 theme options = 6 total options
+        assert.strictEqual(countMatches(html, /<option/g), 6);
         assert.ok(html.includes('Unnamed Project'));
         assert.ok(html.includes('unknown'));
     });
 
     test('projects present: labelled select with one option each', { timeout: RUNTIME_TIMEOUT }, async () => {
         const html = await renderHeader();
-        const select = (html.match(/<select[^>]*>/) || [])[0];
+        const select = (html.match(/<select[^>]*id="header-project-select"[^>]*>/) || [])[0];
         assert.ok(select, 'select not rendered');
         assert.ok(/aria-label="[^"]+"/.test(select), 'the project switcher needs an accessible name');
-        assert.strictEqual(countMatches(html, /<option/g), PROJECTS.length);
+        // PROJECTS.length (2) + 4 theme options = 6 total options
+        assert.strictEqual(countMatches(html, /<option/g), PROJECTS.length + 4);
         PROJECTS.forEach((p) => assert.ok(html.includes(`${p.name} (${p.status})`)));
     });
 
     test('falls back to projects[0].id when no current project is set', { timeout: RUNTIME_TIMEOUT }, async () => {
         const { Header } = await loadRuntime();
         const elements = collectElements(Header(headerProps({ currentProjectId: null })));
-        const select = elements.find((el) => el.type === 'select');
+        const select = elements.find((el) => el.type === 'select' && el.props.id === 'header-project-select');
         assert.ok(select, 'select element not found in the tree');
         assert.strictEqual(select.props.value, PROJECTS[0].id);
     });

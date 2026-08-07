@@ -363,6 +363,28 @@ export default function App({ initialLoading = true, initialData = null }) {
   const [logs, setLogs] = useState(seedRows(seed.logs));
   const [loading, setLoading] = useState(initialLoading);
   const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
+  const [currentTheme, setCurrentTheme] = useState(() => {
+    if (typeof seed.theme === 'string' && seed.theme) return seed.theme;
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem('myvibe_theme') || 'dark';
+    }
+    return 'dark';
+  });
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', currentTheme);
+    }
+    if (typeof localStorage !== 'undefined') {
+      try { localStorage.setItem('myvibe_theme', currentTheme); } catch (e) {}
+    }
+  }, [currentTheme]);
+
+  const handleSelectTheme = (newTheme) => {
+    if (typeof newTheme === 'string' && newTheme) {
+      setCurrentTheme(newTheme);
+    }
+  };
 
   // Endpoints answer with the standard envelope { ok: true, data: [...] }; the
   // routes not yet migrated still return a bare array, so accept both shapes.
@@ -554,6 +576,8 @@ export default function App({ initialLoading = true, initialData = null }) {
         projects={projects}
         currentProjectId={currentProjectId}
         onSelectProject={handleSelectProject}
+        currentTheme={currentTheme}
+        onSelectTheme={handleSelectTheme}
         onNewProjectClick={() => setIsNewProjectModalOpen(true)}
         onNewStoryClick={() => setActiveTab('epics')}
       />

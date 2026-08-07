@@ -225,6 +225,12 @@ function initDb() {
         db.exec(`ALTER TABLE stories ADD COLUMN assigned_model TEXT DEFAULT ${sqlLiteral(defaultModelFor(DEFAULT_AGENT))}`);
     }
 
+    const projectsColumns = db.prepare("PRAGMA table_info(projects)").all();
+    const hasDirectory = projectsColumns.some(c => c.name === 'directory');
+    if (!hasDirectory) {
+        db.exec("ALTER TABLE projects ADD COLUMN directory TEXT");
+    }
+
     // Runs are only validated at the HTTP boundary, so a database written before
     // that guard existed can still hold a retired id (`claude-3-5-sonnet`) that
     // the agent CLI rejects on every attempt. Repair those rows once the columns

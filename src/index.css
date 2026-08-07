@@ -22,6 +22,50 @@
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+:root, [data-theme="dark"] {
+  --color-obsidian: #090d16;
+  --color-glass: rgba(15, 23, 42, 0.75);
+  --color-glass-border: rgba(255, 255, 255, 0.08);
+  --color-primary: #6366f1;
+  --color-accent: #a855f7;
+  --color-highlight: #06b6d4;
+  --color-ink: #f1f5f9;
+  --color-scrollbar-thumb: #1e293b;
+}
+
+[data-theme="light"] {
+  --color-obsidian: #f8fafc;
+  --color-glass: rgba(255, 255, 255, 0.85);
+  --color-glass-border: rgba(0, 0, 0, 0.12);
+  --color-primary: #4f46e5;
+  --color-accent: #9333ea;
+  --color-highlight: #0891b2;
+  --color-ink: #0f172a;
+  --color-scrollbar-thumb: #cbd5e1;
+}
+
+[data-theme="dracula"] {
+  --color-obsidian: #282a36;
+  --color-glass: rgba(68, 71, 90, 0.8);
+  --color-glass-border: rgba(189, 147, 249, 0.25);
+  --color-primary: #bd93f9;
+  --color-accent: #ff79c6;
+  --color-highlight: #8be9fd;
+  --color-ink: #f8f8f2;
+  --color-scrollbar-thumb: #44475a;
+}
+
+[data-theme="high-contrast"] {
+  --color-obsidian: #000000;
+  --color-glass: rgba(18, 18, 18, 0.95);
+  --color-glass-border: #ffffff;
+  --color-primary: #ffff00;
+  --color-accent: #00ffff;
+  --color-highlight: #00ff00;
+  --color-ink: #ffffff;
+  --color-scrollbar-thumb: #ffffff;
+}
+
 @layer base {
   /* Firefox / non-WebKit scrollbar fallback. Deliberately scoped to `html`
      rather than `*`, and layered rather than unlayered: an unlayered

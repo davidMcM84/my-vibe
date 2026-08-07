@@ -23,6 +23,13 @@ export const TABS = [
   { id: 'sql', label: 'SQL Console', icon: Terminal },
 ];
 
+export const THEMES = [
+  { id: 'dark', label: 'Dark' },
+  { id: 'light', label: 'Light' },
+  { id: 'dracula', label: 'Dracula' },
+  { id: 'high-contrast', label: 'High Contrast' },
+];
+
 /** Human label for a surface id; falls back to the id for unknown surfaces. */
 export function tabLabel(id) {
   const tab = TABS.find((t) => t.id === id);
@@ -128,6 +135,8 @@ export default function Header({
   projects = [],
   currentProjectId,
   onSelectProject,
+  currentTheme = 'dark',
+  onSelectTheme,
   onNewProjectClick,
   onNewStoryClick,
 }) {
@@ -192,6 +201,21 @@ export default function Header({
                 ))}
               </select>
             )}
+
+            {/* Theme Selector (STORY-710) */}
+            <select
+              id="header-theme-select"
+              aria-label="Theme selection"
+              value={currentTheme || 'dark'}
+              onChange={(e) => onSelectTheme && onSelectTheme(e.target.value)}
+              className={`bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200 px-3 py-1.5 focus:border-indigo-500/50 ${FOCUS_RING}`}
+            >
+              {THEMES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
 
             {/* WCAG 2.5.3 (Label in Name): the accessible name must contain the
                 visible label verbatim, so `aria-label` and the visible <span>

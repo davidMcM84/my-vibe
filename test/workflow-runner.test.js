@@ -153,6 +153,7 @@ function waitForTerminal(runId, timeout = 10000) {
 }
 
 before(() => {
+    delete process.env.MYVIBE_RUNNER_DISABLED;
     workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'myvibe-runner-'));
     fakeAgent = path.join(workdir, 'fake-agent.js');
     fs.writeFileSync(fakeAgent, FAKE_AGENT_SOURCE, 'utf8');
