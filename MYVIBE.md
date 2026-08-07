@@ -11,7 +11,7 @@
 | **Active Sprint** | Sprint 1: Initial Setup |
 | **Table Count** | 13 |
 | **DDL Size** | 7402 chars |
-| **Generated Date** | 2026-08-07T23:16:10.853Z |
+| **Generated Date** | 2026-08-07T23:31:44.976Z |
 | **Status** | ACTIVE |
 
 > **SYSTEM NOTICE FOR AI AGENTS:** This project persists all epics, stories, sprints, tasks, architecture invariants, and persona audit logs in the local SQLite database at `.vibe/project.db`. This file is auto-generated from the **live database schema** — do not edit it by hand; it is regenerated on every initialization and schema mutation.
