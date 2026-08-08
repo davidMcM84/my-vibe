@@ -3,15 +3,15 @@
 | Attribute | Value |
 | --- | --- |
 | **Framework** | MyVibe — Local SQL-Backed BMAD Vibe-Coding Framework |
-| **Project Name** | MyVibe Framework |
-| **Vision** | Local SQL-Backed BMAD Vibe-Coding Framework & Visual Dashboard |
+| **Project Name** | Simple Hello World |
+| **Vision** | I want to create a simple console application that displays "hello world" |
 | **Database Path** | `.vibe/project.db` |
 | **Journal Mode** | WAL |
 | **Foreign Keys** | ON |
-| **Active Sprint** | Sprint 1: Core Dashboard & Engine |
+| **Active Sprint** | Sprint 1: Initial Setup |
 | **Table Count** | 13 |
-| **DDL Size** | 7914 chars |
-| **Generated Date** | 2026-08-07T23:35:20.253Z |
+| **DDL Size** | 7402 chars |
+| **Generated Date** | 2026-08-08T00:18:56.010Z |
 | **Status** | ACTIVE |
 
 > **SYSTEM NOTICE FOR AI AGENTS:** This project persists all epics, stories, sprints, tasks, architecture invariants, and persona audit logs in the local SQLite database at `.vibe/project.db`. This file is auto-generated from the **live database schema** — do not edit it by hand; it is regenerated on every initialization and schema mutation.
@@ -70,18 +70,16 @@ CREATE TABLE IF NOT EXISTS epics (
 
 CREATE TABLE IF NOT EXISTS stories (
             id TEXT PRIMARY KEY,
-            project_id TEXT,
             epic_id TEXT NOT NULL,
             sprint_id TEXT,
-            story_key TEXT NOT NULL,
+            story_key TEXT UNIQUE NOT NULL,
             title TEXT NOT NULL,
             user_story_text TEXT NOT NULL,
             acceptance_criteria TEXT NOT NULL,
             status TEXT DEFAULT 'BACKLOG',
             assigned_persona TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, assigned_agent TEXT DEFAULT 'antigravity', assigned_model TEXT DEFAULT 'gemini-3.6-flash-high',
-            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, assigned_agent TEXT DEFAULT 'antigravity', assigned_model TEXT DEFAULT 'gemini-3.6-flash',
             FOREIGN KEY (epic_id) REFERENCES epics(id) ON DELETE CASCADE,
             FOREIGN KEY (sprint_id) REFERENCES sprints(id) ON DELETE SET NULL
         );
@@ -172,19 +170,13 @@ CREATE TABLE IF NOT EXISTS headers (
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
 
-CREATE TABLE workflow_configs (
+CREATE TABLE IF NOT EXISTS workflow_configs (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
             stage TEXT NOT NULL,
             workflow_name TEXT NOT NULL,
-            -- Interpolated from shared/runner-catalog.json so a database created
-            -- by this build starts with a default the API would accept. It says
-            -- nothing about an existing database: CREATE TABLE IF NOT EXISTS
-            -- never rewrites a table that is already there, so an older column
-            -- default survives untouched. repairRunnerSelections() below is what
-            -- brings the stored *values* back in line on every boot.
             runner_agent TEXT DEFAULT 'antigravity',
-            runner_model TEXT DEFAULT 'gemini-3.6-flash-high',
+            runner_model TEXT DEFAULT 'gemini-3.6-flash',
             auto_trigger INTEGER DEFAULT 1,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -219,11 +211,11 @@ CREATE INDEX IF NOT EXISTS idx_prd_docs_project ON prd_documents(project_id, doc
 
 CREATE INDEX IF NOT EXISTS idx_skill_defs ON skill_definitions(skill_name, project_id);
 
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sys_context ON system_context(project_id, context_key);
+
 CREATE INDEX IF NOT EXISTS idx_headers_project ON headers(project_id, header_key);
 
 CREATE INDEX IF NOT EXISTS idx_workflow_runs_story ON workflow_runs(story_id, created_at);
-
-CREATE UNIQUE INDEX IF NOT EXISTS uq_sys_context ON system_context(project_id, context_key);
 ```
 
 ---
@@ -302,11 +294,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_sys_context ON system_context(project_id, c
 
 | Metric | Live Value |
 | :--- | :--- |
-| **Open Epics** | 2 |
-| **Active/Backlog Stories** | 2 |
-| **Open Tasks** | 1 |
-| **Architecture Invariants** | 2 |
-| **Persona Audit Log Entries** | 3 |
+| **Open Epics** | 16 |
+| **Active/Backlog Stories** | 0 |
+| **Open Tasks** | 16 |
+| **Architecture Invariants** | 7 |
+| **Persona Audit Log Entries** | 243 |
 
 ---
 

@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { CheckCircle2, Clock, PlayCircle, AlertCircle, User, ChevronRight, Plus, ClipboardCheck, CheckSquare, Square, Cpu, Play, Terminal, Sparkles, ArrowLeft, ArrowRight, GripVertical } from 'lucide-react';
+import { CheckCircle2, Clock, PlayCircle, AlertCircle, User, ChevronRight, Plus, ClipboardCheck, CheckSquare, Square, Cpu, Play, Terminal, Sparkles, ArrowLeft, ArrowRight, GripVertical, Tag } from 'lucide-react';
+import Modal, { Field, CONTROL_CLASS, TEXTAREA_CLASS } from './Modal.jsx';
+import { PERSONA_OPTIONS, validateStoryForm, submitStoryForm } from './EpicsTab.jsx';
 import { AGENT_OPTIONS, modelsForAgent, defaultModelFor, resolveAgentId, resolveModelId } from '../runner-catalog.js';
 import { STATUS_OPTIONS, resolveStatus, labelFor, adjacentStatus, statusChange } from '../story-statuses.js';
 import { resolveStoryPriority } from '../story-priority.js';
@@ -27,7 +29,53 @@ const IDLE_POLL_MS = 15000;
  *   outside a browser. The default preserves browser behaviour exactly — the
  *   board mounts knowing only what GET /api/stories projected onto the rows.
  */
-export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, onNewStoryClick, onUpdateStoryAgentModel, initialSelectedStoryId = null, initialRunActivity = null }) {
+export default function KanbanTab({ stories, epics = [], onUpdateStoryStatus, onTaskToggle, onNewStoryClick, onUpdateStoryAgentModel, onCreateStory, initialSelectedStoryId = null, initialRunActivity = null, initialCreateStoryModalOpen = false }) {
+  // Story Creation Modal state
+  const [isCreateStoryModalOpen, setIsCreateStoryModalOpen] = useState(initialCreateStoryModalOpen);
+  const [storyForm, setStoryForm] = useState({
+    epic_id: '',
+    title: '',
+    user_story_text: '',
+    acceptance_criteria: '',
+    assigned_persona: 'amelia',
+  });
+  const [storyErrors, setStoryErrors] = useState({});
+
+  const openStoryModal = () => {
+    setStoryErrors({});
+    const epicRows = Array.isArray(epics) ? epics.filter((e) => e && typeof e === 'object') : [];
+    setStoryForm({
+      epic_id: epicRows.length > 0 ? (epicRows[0].id ?? '') : '',
+      title: '',
+      user_story_text: '',
+      acceptance_criteria: '',
+      assigned_persona: 'amelia',
+    });
+    setIsCreateStoryModalOpen(true);
+  };
+
+  const handleStoryField = (field) => (e) => {
+    const value = e.target.value;
+    setStoryForm((prev) => ({ ...prev, [field]: value }));
+    if (storyErrors[field]) {
+      setStoryErrors((prev) => {
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+    }
+  };
+
+  const handleStorySubmit = (e) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    const result = submitStoryForm(storyForm, epics, onCreateStory);
+    if (result.ok) {
+      setIsCreateStoryModalOpen(false);
+    } else {
+      setStoryErrors(result.errors || {});
+    }
+  };
+
   // Only the *id* is held. Snapshotting the row itself is what made a selection
   // go stale: the snapshot was patched locally, never reconciled, and reopening
   // the drawer resurrected the old agent/model. Deriving the row from `stories`
@@ -383,11 +431,13 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
           </p>
         </div>
         <button
-          onClick={onNewStoryClick}
+          type="button"
+          aria-label="New Story"
+          onClick={openStoryModal}
           className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
         >
           <Plus className="w-4 h-4" />
-          <span>Add Story</span>
+          <span>New Story</span>
         </button>
       </div>
 
@@ -827,6 +877,67 @@ export default function KanbanTab({ stories, onUpdateStoryStatus, onTaskToggle, 
         </div>
         );
       })()}
+
+      {/* Create User Story Modal */}
+      <Modal
+        open={isCreateStoryModalOpen}
+        id="kanban-story-modal"
+        title="Create User Story"
+        description="Inserted into the stories table and audited to persona_logs."
+        icon={Tag}
+        accent="indigo"
+        submitLabel="Save Story to SQLite"
+        width="max-w-lg"
+        onClose={() => setIsCreateStoryModalOpen(false)}
+        onSubmit={handleStorySubmit}
+      >
+        <Field id="kanban-story-epic" label="Parent Epic" required error={storyErrors.epic_id}>
+          <select value={storyForm.epic_id} onChange={handleStoryField('epic_id')} className={CONTROL_CLASS}>
+            <option value="">Select an epic…</option>
+            {(Array.isArray(epics) ? epics.filter((e) => e && typeof e === 'object') : []).map((epic, index) => (
+              <option key={epic.id ?? index} value={epic.id ?? ''}>
+                {epic.epic_key || 'EPIC-?'}: {epic.title || 'Untitled Epic'}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field id="kanban-story-title" label="Story Title" required error={storyErrors.title}>
+          <input
+            type="text"
+            value={storyForm.title}
+            onChange={handleStoryField('title')}
+            placeholder="e.g. SQLite DDL Schema &amp; Seeder"
+            className={CONTROL_CLASS}
+          />
+        </Field>
+        <Field id="kanban-story-user-story" label="User Story Text" required error={storyErrors.user_story_text}>
+          <textarea
+            value={storyForm.user_story_text}
+            onChange={handleStoryField('user_story_text')}
+            placeholder="As a [role] I want [feature] So that [benefit]"
+            className={TEXTAREA_CLASS}
+          />
+        </Field>
+        <Field id="kanban-story-acceptance" label="Acceptance Criteria" required error={storyErrors.acceptance_criteria}>
+          <textarea
+            value={storyForm.acceptance_criteria}
+            onChange={handleStoryField('acceptance_criteria')}
+            placeholder="Given... When... Then..."
+            className={TEXTAREA_CLASS}
+          />
+        </Field>
+        <Field id="kanban-story-persona" label="Assigned AI Persona">
+          <select
+            value={storyForm.assigned_persona}
+            onChange={handleStoryField('assigned_persona')}
+            className={CONTROL_CLASS}
+          >
+            {(PERSONA_OPTIONS || []).map((p) => (
+              <option key={p.handle} value={p.handle}>@{p.handle} ({p.role})</option>
+            ))}
+          </select>
+        </Field>
+      </Modal>
     </div>
   );
 }

@@ -83,6 +83,17 @@ graph TD
 - **Prevents:** Port contention errors (EADDRINUSE) on ports 3000 (Vite) and 3001 (Express) during rapid iterative restarts.
 - **Rule:** Development bootstrapping (`npm run dev`) must execute dual processes via `concurrently`, preceded by an automated pre-dev port cleanup script (`node scripts/clean-ports.js`).
 
+### AD-8 — Pre-Story Working Branch Creation [ADOPTED]
+- **Binds:** FR-2, Git Branch Management
+- **Prevents:** Direct commits on main/master, unisolated features, and loss of story context in source control history.
+- **Rule:** A dedicated feature branch (e.g. `feature/STORY-xxx` or `story/xxx`) MUST be created from `master`/`main` prior to creating or beginning implementation on a story in `/bmad-create-story` or `/bmad-dev-story`.
+
+### AD-9 — Review-Gated Merge to Master [ADOPTED]
+- **Binds:** FR-2, Quality Control & Code Review
+- **Prevents:** Merging untested or unreviewed code into master/main and introducing breaking changes to production state.
+- **Rule:** Working feature branches MUST NOT be merged into `master`/`main` until code review and verification tests pass successfully. Upon successful review, the feature branch is merged into `master` and cleaned up.
+
+
 ```mermaid
 graph TD
     subgraph Boundary Rules

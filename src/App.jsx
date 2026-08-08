@@ -617,8 +617,10 @@ export default function App({ initialLoading = true, initialData = null }) {
                 // prop rather than inside KanbanTab keeps the lane counters
                 // honest for free, since they count the array they are handed.
                 stories={activeEpicStories(scoped.stories)}
+                epics={scoped.epics}
                 onUpdateStoryStatus={handleUpdateStoryStatus}
                 onUpdateStoryAgentModel={handleUpdateStoryAgentModel}
+                onCreateStory={handleCreateStory}
                 onNewStoryClick={() => setActiveTab('epics')}
               />
             )}
