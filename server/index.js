@@ -9,6 +9,15 @@ const { triggerWorkflowRun, runnerEvents, cancelAllRuns, hasActiveRuns, TERMINAL
 const { DEFAULT_AGENT, defaultModelFor, isKnownModel, resolveAgentId, resolveModelId, readRunnerAgent, readRunnerModel } = require('./model-catalog');
 const { STATUS_IDS, DEFAULT_STATUS, normalizeStatus } = require('./story-statuses');
 const { RUN_ACTIVITY_SQL } = require('./run-status');
+const { parseGithubRepo, githubRepoUrl } = require('./project-link');
+const { validateFolderName } = require('./directory-names');
+const {
+    FRAMEWORK_IDS,
+    resolveFrameworkId,
+    buildImportPlan,
+    summarizePlan,
+    writeImportPlan,
+} = require('./project-import');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -32,6 +41,19 @@ function cleanText(value) {
 // "leave this column alone" from "set it to something invalid"
 function provided(body, key) {
     return !!body && Object.prototype.hasOwnProperty.call(body, key) && body[key] !== undefined;
+}
+
+// A value as it would appear inside the audit trail's reconstructed SQL.
+//
+// The audit column stores a human-readable statement, never one that is executed,
+// but it is read back by operators and pasted into the SQL console — so a NULL
+// has to be spelled `NULL` rather than `'null'`, and an apostrophe in a path has
+// to be doubled or the pasted statement will not parse. `server/db.js` has the
+// same helper for its DDL defaults; it is module-local there, and duplicating
+// four lines is preferable to widening that module's export surface for it.
+function sqlLiteral(value) {
+    if (value === null || value === undefined) return 'NULL';
+    return `'${String(value).replace(/'/g, "''")}'`;
 }
 
 function projectExists(id) {
@@ -189,12 +211,89 @@ app.get('/api/health', (req, res) => {
     }
 });
 
+// The wire shape of a project row. Two derived fields sit beside the columns:
+//
+//   github_repo_url  — the browsable https URL for the stored slug, so no caller
+//                      has to re-parse the column to render a link (STORY-719).
+//   directory_linked — whether `directory` is a real link or the fallback below.
+//
+// `directory` has always projected the server's working directory for a project
+// that has none, and the Master Prompt surface reads that. Removing the fallback
+// would change a surface STORY-719 was not asked to touch, so the flag was added
+// beside it instead: a dialog that pre-filled the fallback would turn "Save"
+// into an accidental link to wherever the server happens to be running.
 function formatProject(row) {
     if (!row || typeof row !== 'object') return row;
     return {
         ...row,
         directory: row.directory || process.cwd(),
+        directory_linked: !!cleanText(row.directory),
+        github_repo_url: githubRepoUrl(row.github_repo),
     };
+}
+
+// Reads the two link columns off a request body (STORY-719, AC #4).
+//
+// Returns `{ links }` holding the value each column should end up at, or
+// `{ error }` naming the first thing that was wrong. Callers MUST run this
+// before opening their transaction: a directory that does not exist is a
+// rejection, and a rejection that has already written half a scaffold is worse
+// than the bad input.
+//
+// An omitted key leaves its column at `existing`, matching how the project PUT
+// already treats `name`, `vision` and `status`. A key supplied as a blank (or
+// null) is the explicit unlink instruction — the two cases must stay
+// distinguishable, which is why `provided()` and not truthiness decides.
+//
+// The repository is folded onto its canonical `owner/repo` slug before it is
+// returned, so the column can never hold two spellings of one repository. The
+// directory is resolved to an absolute path and confirmed to exist and to be a
+// directory; nothing about its contents is read.
+function readProjectLinks(body, existing) {
+    const links = {
+        github_repo: existing ? existing.github_repo : null,
+        directory: existing ? existing.directory : null,
+    };
+
+    if (provided(body, 'github_repo')) {
+        const parsed = parseGithubRepo(body.github_repo);
+        if (!parsed.ok) return { error: parsed.error };
+        links.github_repo = parsed.slug;
+    }
+
+    if (provided(body, 'directory')) {
+        const requested = cleanText(body.directory);
+        if (requested === null) {
+            links.directory = null;
+        } else {
+            const resolved = path.resolve(requested);
+            let stat;
+            try {
+                stat = fs.statSync(resolved);
+            } catch (err) {
+                if (err.code === 'EACCES' || err.code === 'EPERM') {
+                    return { error: `Permission denied reading directory: ${resolved}` };
+                }
+                return { error: `Directory does not exist: ${resolved}` };
+            }
+            if (!stat.isDirectory()) return { error: `Not a directory: ${resolved}` };
+            links.directory = resolved;
+        }
+    }
+
+    return { links };
+}
+
+/** Human-readable notes for the audit trail, empty when neither link moved. */
+function describeLinkChanges(body, links) {
+    const changes = [];
+    if (provided(body, 'github_repo')) {
+        changes.push(links.github_repo ? `linked repository ${links.github_repo}` : 'unlinked repository');
+    }
+    if (provided(body, 'directory')) {
+        changes.push(links.directory ? `linked directory ${links.directory}` : 'unlinked directory');
+    }
+    return changes;
 }
 
 // --- 1. PROJECTS ---
@@ -245,6 +344,14 @@ app.post('/api/projects/init', (req, res) => {
         if (!name) return sendErr(res, 400, 'Project name is required and must be a non-empty string');
         const vision = typeof body.vision === 'string' && body.vision.trim() !== '' ? body.vision.trim() : null;
 
+        // STORY-719 (AC #2, #4): both links are read and validated BEFORE the
+        // transaction opens. A bad repository or a directory that is not on disk
+        // must scaffold nothing at all — rejecting after the sprint, epic and
+        // story were seeded would leave the user a project they never asked for
+        // and no way to tell it apart from one they did.
+        const { links, error: linkError } = readProjectLinks(body, null);
+        if (linkError) return sendErr(res, 400, linkError);
+
         const projId = 'proj_' + uuidv4().slice(0, 8);
         const sprintId = 'sprint_' + uuidv4().slice(0, 8);
         const epicId = 'epic_' + uuidv4().slice(0, 8);
@@ -261,9 +368,9 @@ app.post('/api/projects/init', (req, res) => {
         db.transaction(() => {
             // 1. Create Project
             db.prepare(`
-                INSERT INTO projects (id, name, vision, status)
-                VALUES (?, ?, ?, 'ACTIVE')
-            `).run(projId, name, vision || `Project initialized for ${name}`);
+                INSERT INTO projects (id, name, vision, status, github_repo, directory)
+                VALUES (?, ?, ?, 'ACTIVE', ?, ?)
+            `).run(projId, name, vision || `Project initialized for ${name}`, links.github_repo, links.directory);
 
             // 2. Seed System Context
             db.prepare(`
@@ -305,14 +412,158 @@ app.post('/api/projects/init', (req, res) => {
         // AD-3: new active project/sprint changes the bridge's header metadata & metrics
         db.regeneratePromptBridge(db);
 
+        // `formatProject`, so the dialog that just posted the links reads them
+        // back in the same shape `GET /api/projects` speaks (STORY-719, AC #2):
+        // the raw row carries the slug but neither `github_repo_url` nor
+        // `directory_linked`, and the caller would have to re-parse to render
+        // the link it had only just created.
         const createdProject = db.prepare('SELECT * FROM projects WHERE id = ?').get(projId);
         res.status(201).json({
             ok: true,
-            project: createdProject,
+            project: formatProject(createdProject),
             sprintId,
             epicId,
             storyId,
             message: `Successfully initialized ${name} with DB-backed BMAD setup!`
+        });
+    } catch (err) {
+        sendErr(res, 500, err.message);
+    }
+});
+
+// --- 1b. PROJECT IMPORT (STORY-720) ---
+//
+// Two routes over one plan. `buildImportPlan` reads a directory and returns
+// data; `writeImportPlan` takes that data and a database. The scan route stops
+// after the first, the import route runs both — so the preview is the very
+// object that gets committed rather than a second implementation that agrees by
+// luck (AC #4).
+//
+// The plan is rebuilt server-side on the import, never taken from the request
+// body. A client-supplied plan would let any caller POST arbitrary rows into
+// any table under a project id of their choosing, and the scan the user
+// actually looked at would no longer be evidence of what lands.
+
+// The body both routes read. Returns `{ plan }` or `{ status, error }`, and is
+// deliberately run BEFORE any transaction opens: a directory that is not on
+// disk is a rejection, and a rejection that has already written half a project
+// is worse than the bad input (AC #4).
+function readImportRequest(body) {
+    const directory = cleanText(body.directory);
+    if (!directory) return { status: 400, error: 'A source directory is required' };
+
+    // An omitted/blank framework means "detect it"; a named one forces a reader.
+    // A misspelling is refused rather than silently detected, because a caller
+    // who named a framework is asserting something about the tree.
+    const framework = cleanText(body.framework);
+    if (framework !== null && resolveFrameworkId(framework) === null) {
+        return { status: 400, error: `Unknown source framework — expected one of: ${FRAMEWORK_IDS.join(', ')}` };
+    }
+
+    const built = buildImportPlan(directory, {
+        framework,
+        name: cleanText(body.name),
+        vision: cleanText(body.vision),
+    });
+    if (!built.ok) return { status: 400, error: built.error };
+    return { plan: built.plan };
+}
+
+// The wire shape both routes answer in, so the dialog reads one payload whether
+// it is previewing or reporting a completed import.
+function importPreview(plan) {
+    return {
+        directory: plan.source.directory,
+        framework: plan.source.framework,
+        framework_label: plan.source.framework_label,
+        detection: plan.detection,
+        summary: summarizePlan(plan),
+        warnings: plan.warnings,
+        truncated: plan.truncated,
+    };
+}
+
+// AC #4: the dry run. Reports the whole plan and writes nothing at all — no
+// project, no audit row, no MYVIBE.md regeneration. POST rather than GET
+// because a directory path is not a thing to put in a query string on a machine
+// whose paths carry backslashes, spaces and the occasional '#'.
+app.post('/api/projects/import/scan', (req, res) => {
+    try {
+        const { plan, status, error } = readImportRequest(req.body || {});
+        if (error) return sendErr(res, status, error);
+        sendOk(res, { ...importPreview(plan), plan });
+    } catch (err) {
+        sendErr(res, 500, err.message);
+    }
+});
+
+// AC #1, #4: the commit. One transaction — the project, its sprint, every
+// imported row, the Kanban lanes and the audit record land together or not at
+// all. Registered before /api/projects/:id so the literal path always wins.
+app.post('/api/projects/import', (req, res) => {
+    try {
+        const { plan, status, error } = readImportRequest(req.body || {});
+        if (error) return sendErr(res, status, error);
+
+        const projectId = 'proj_' + uuidv4().slice(0, 8);
+        const sprintId = 'sprint_' + uuidv4().slice(0, 8);
+
+        // An import writes hundreds of rows in one go, so ids are minted from a
+        // per-run token plus a counter rather than from a fresh truncated uuid
+        // each time: eight hex characters collide often enough at this volume to
+        // abort a transaction that had nothing wrong with it.
+        const token = uuidv4().slice(0, 8);
+        let seq = 0;
+        const newId = (prefix) => `${prefix}_${token}_${++seq}`;
+
+        // @winston by default: an import is a structural act on the project's
+        // architecture, not a code change.
+        const persona = resolvePersona(req.body || {}, 'winston');
+
+        let written;
+        db.transaction(() => {
+            written = writeImportPlan(db, plan, {
+                projectId,
+                sprintId,
+                newId,
+                agent: DEFAULT_AGENT,
+                model: defaultModelFor(DEFAULT_AGENT),
+            });
+
+            // AC: the imported project must be as runnable as an initialized
+            // one. Seeded from db.js rather than re-listed here, so the stages
+            // an import gets can never drift from the stages a new project gets.
+            db.seedWorkflowConfigs(projectId);
+
+            // inv_2 / AD-6: the mutation and its audit row commit together.
+            const c = written.counts;
+            auditLog(projectId, persona, 'IMPORT',
+                `Imported ${plan.source.framework_label} project from ${plan.source.directory} into '${plan.project.name}' ` +
+                `— ${c.epics} epics, ${c.stories} stories, ${c.tasks} tasks, ${c.sections} document sections, ` +
+                `${c.context} context files, ${c.invariants} invariants, ${c.workflows} workflows`,
+                `INSERT INTO projects (id, name, vision, status, directory) VALUES ('${sqlSafe(projectId)}', ` +
+                `'${sqlSafe(plan.project.name)}', '${sqlSafe(plan.project.vision)}', 'ACTIVE', '${sqlSafe(plan.project.directory)}')`);
+        })();
+
+        // AD-3: a new project, sprint and backlog change the bridge's header
+        // metadata and metrics. Outside the transaction because it writes a
+        // file, and a filesystem write cannot be rolled back with the rows.
+        db.regeneratePromptBridge(db);
+
+        const createdProject = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+        res.status(201).json({
+            ok: true,
+            data: {
+                ...importPreview(plan),
+                project: formatProject(createdProject),
+                sprintId,
+                counts: written.counts,
+                // Reported rather than merely performed: a story whose key was
+                // taken is still imported, but under a different handle, and the
+                // user has to be able to find it again (AC #3).
+                renames: written.renames,
+            },
+            message: `Imported ${written.counts.stories} stories and ${written.counts.epics} epics from ${plan.source.framework_label}`,
         });
     } catch (err) {
         sendErr(res, 500, err.message);
@@ -324,7 +575,10 @@ app.get('/api/projects/:id', (req, res) => {
     try {
         const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(req.params.id);
         if (!project) return sendErr(res, 404, 'Project not found');
-        sendOk(res, project);
+        // `formatProject`, not the raw row: the list route projects
+        // `github_repo_url` and this one did not, so a dialog reading the single
+        // row saw a bare slug where the panel beside it showed a URL (STORY-719).
+        sendOk(res, formatProject(project));
     } catch (err) {
         sendErr(res, 500, err.message);
     }
@@ -352,20 +606,227 @@ app.put('/api/projects/:id', (req, res) => {
             : existing.vision;
         const persona = resolvePersona(body, 'john');
 
+        // STORY-719 (AC #1, #4): linking, relinking and unlinking are all this
+        // one route. Validation runs before the transaction for the same reason
+        // it does in the init route — a rejected link must leave the row exactly
+        // as it was, and the test that renames a project without touching either
+        // link is what proves an omitted key is "leave it alone" rather than
+        // "clear it".
+        const { links, error: linkError } = readProjectLinks(body, existing);
+        if (linkError) return sendErr(res, 400, linkError);
+        const linkChanges = describeLinkChanges(body, links);
+
         db.transaction(() => {
             db.prepare(`
-                UPDATE projects SET name = ?, vision = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+                UPDATE projects SET name = ?, vision = ?, status = ?, github_repo = ?, directory = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
-            `).run(name, vision, status, id);
+            `).run(name, vision, status, links.github_repo, links.directory, id);
             const safeName = name.replace(/'/g, "''");
             const safeStatus = status.replace(/'/g, "''");
-            auditLog(id, persona, 'PROJECT_MGMT', `Updated project '${name}' (status: ${status})`,
-                `UPDATE projects SET name = '${safeName}', status = '${safeStatus}' WHERE id = '${id}'`);
+            // inv_2: the audit row names the columns the write actually touched,
+            // so a link change is reconstructible from persona_logs alone rather
+            // than only visible as a diff between two reads of `projects`.
+            const linkSql = linkChanges.length > 0
+                ? `, github_repo = ${sqlLiteral(links.github_repo)}, directory = ${sqlLiteral(links.directory)}`
+                : '';
+            const summary = linkChanges.length > 0
+                ? `Updated project '${name}' (status: ${status}; ${linkChanges.join(', ')})`
+                : `Updated project '${name}' (status: ${status})`;
+            auditLog(id, persona, 'PROJECT_MGMT', summary,
+                `UPDATE projects SET name = '${safeName}', status = '${safeStatus}'${linkSql} WHERE id = '${id}'`);
         })();
 
-        sendOk(res, db.prepare('SELECT * FROM projects WHERE id = ?').get(id));
+        // `formatProject`: the dialog that just PUT the links reads the result
+        // back, and a bare row carries neither `github_repo_url` nor
+        // `directory_linked` (STORY-719, AC #1).
+        sendOk(res, formatProject(db.prepare('SELECT * FROM projects WHERE id = ?').get(id)));
     } catch (err) {
         sendErr(res, 500, err.message);
+    }
+});
+
+// --- 1b. FILESYSTEM BROWSE (STORY-719, AC #3) ---
+//
+// "Select a directory" cannot be answered in the browser. `<input type="file"
+// webkitdirectory>` hands a page relative names inside the chosen folder and
+// never the absolute path of the folder itself, and there is no other web API
+// that yields one — so a dialog built on it could only ever *guess* what to
+// store in `projects.directory`. The server already runs on the same machine as
+// the directories being linked, which makes a read-only listing the one honest
+// way to let the user walk to a real folder and name it.
+//
+// The blast radius is deliberately the smallest thing that can still answer the
+// question:
+//
+//   * GET only. There is no route here that creates, renames or removes.
+//   * Directories only. A file is not listed at all, so its very existence is
+//     only observable as an absence.
+//   * A name and a path per entry — no size, no mode, no mtime, and never any
+//     contents. `readdirSync(withFileTypes)` reads the directory block itself;
+//     nothing under it is opened.
+//
+// It is NOT sandboxed to a root, and that is the point rather than an oversight:
+// the story asks to link "an existing directory on my local machine", so any
+// path the user could type must also be one they can walk to. This is a
+// localhost dashboard whose SQL console already executes arbitrary statements
+// against the same machine; a directory listing grants strictly less than the
+// tool it sits beside. Binding to a public interface would make this reachable
+// off-box, which is a deployment decision this endpoint does not make and the
+// existing server does not take.
+/**
+ * The listing envelope for one resolved directory, or the status and wording
+ * that explain why there isn't one.
+ *
+ * Shared by `/api/fs/browse` and `/api/fs/mkdir` (STORY-723) rather than written
+ * twice: the create route answers with the listing of the folder it just made so
+ * the picker lands inside it in one round-trip (STORY-723 AC #2), and a second
+ * copy of this fold would be a second place for the shape — or the wording of
+ * "that folder is gone" versus "you cannot read it" — to drift from the one the
+ * picker's `readBrowsePayload` was written against.
+ *
+ * @returns {{ok: true, data: object}|{ok: false, status: number, error: string}}
+ */
+function listDirectory(target) {
+    let stat;
+    try {
+        stat = fs.statSync(target);
+    } catch (err) {
+        if (err.code === 'EACCES' || err.code === 'EPERM') {
+            return { ok: false, status: 403, error: `Permission denied reading directory: ${target}` };
+        }
+        return { ok: false, status: 400, error: `Directory does not exist: ${target}` };
+    }
+    if (!stat.isDirectory()) return { ok: false, status: 400, error: `Not a directory: ${target}` };
+
+    let dirents;
+    try {
+        dirents = fs.readdirSync(target, { withFileTypes: true });
+    } catch (err) {
+        if (err.code === 'EACCES' || err.code === 'EPERM') {
+            return { ok: false, status: 403, error: `Permission denied reading directory: ${target}` };
+        }
+        return { ok: false, status: 400, error: `Directory could not be read: ${target}` };
+    }
+
+    const entries = dirents
+        // A symlink reports `isDirectory() === false` even when it points at
+        // one, so it is simply not listed. Following it would mean a second
+        // stat per entry and a cycle to guard against, for a case the picker
+        // does not need: the link target is reachable by its own path.
+        .filter((d) => d.isDirectory())
+        .map((d) => ({ name: d.name, path: path.join(target, d.name) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+    // `path.dirname` of a filesystem root is that same root, on both
+    // platforms. Reporting null there is what stops the picker's "Up"
+    // control from rendering a button that cannot go anywhere.
+    const parentPath = path.dirname(target);
+    const parent = parentPath === target ? null : parentPath;
+
+    return { ok: true, data: { path: target, parent, separator: path.sep, entries } };
+}
+
+app.get('/api/fs/browse', (req, res) => {
+    try {
+        // Express folds a repeated key into an array. Silently taking [0] would
+        // let `?path=/safe&path=/elsewhere` list the second while the client
+        // believes it asked for the first, so ambiguity is refused outright.
+        if (Array.isArray(req.query.path)) {
+            return sendErr(res, 400, 'path may only be supplied once');
+        }
+        const requested = cleanText(req.query.path);
+
+        // No path — and `?path=` with nothing after it — means "start
+        // somewhere". The working directory is where the database lives, which
+        // is the folder a user linking this project is most likely near.
+        const target = path.resolve(requested || process.cwd());
+
+        const listing = listDirectory(target);
+        if (!listing.ok) return sendErr(res, listing.status, listing.error);
+
+        sendOk(res, listing.data);
+    } catch (err) {
+        // A listing failure is a bad request about a path, never a server fault.
+        sendErr(res, 400, err.message);
+    }
+});
+
+// --- 1c. FILESYSTEM CREATE (STORY-723, AC #1, #2, #4) ---
+//
+// Browsing alone cannot answer "start a brand-new project here", because a brand
+// -new project has no folder yet and `/api/fs/browse` can only show folders that
+// already do. This route is the one write that closes that gap, and it is a
+// separate route rather than a verb bolted onto the listing so the claim the
+// browse comment makes above — "GET only. There is no route here that creates,
+// renames or removes" — stays literally true of that endpoint.
+//
+// The write is deliberately the smallest one that answers the story:
+//
+//   * A name, never a path. `{ parent, name }` where the name is refused if it
+//     carries a separator, so `../../etc` is not a traversal to normalise away
+//     and `C:\Windows` is not an absolute-path escape — the whole class is gone
+//     rather than guarded. `shared/directory-names.json` is the vocabulary and
+//     `src/directory-names.js` is the half the dialog checks against first, so
+//     the field and the API never disagree about a verdict or its wording.
+//   * Inside a directory the user is already browsing. The parent must exist and
+//     be a directory: exactly the precondition listing it has.
+//   * Non-recursive. `mkdirSync` without `recursive: true` is what makes "create
+//     one folder here" literal — a typo'd parent fails instead of quietly
+//     materialising a tree, and a name already taken raises EEXIST instead of
+//     silently handing back somebody else's folder (`recursive: true` swallows
+//     it).
+//
+// Nothing is stored. The created path becomes project state only when a project
+// route puts it in `projects.directory`, and that route already writes the audit
+// row; a directory made before any project exists has no `project_id` to log
+// under (inv_2).
+app.post('/api/fs/mkdir', (req, res) => {
+    try {
+        const body = req.body;
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            return sendErr(res, 400, 'Expected a JSON body of { parent, name }');
+        }
+
+        // No default. Browse may fall back to the working directory because
+        // listing it shows the user something and changes nothing; creating a
+        // folder somewhere the caller never named is a write nobody asked for.
+        const requested = cleanText(body.parent);
+        if (requested === null) {
+            return sendErr(res, 400, 'parent must be the directory the new folder goes in');
+        }
+
+        const proposed = validateFolderName(body.name);
+        if (!proposed.ok) return sendErr(res, 400, proposed.error);
+
+        const parent = path.resolve(requested);
+        const parentListing = listDirectory(parent);
+        if (!parentListing.ok) return sendErr(res, parentListing.status, parentListing.error);
+
+        // `proposed.name` is the trimmed name, and the trimmed name is what must
+        // be joined: Windows strips a trailing space, so creating the raw value
+        // would yield a directory under a different name than the one validated.
+        const created = path.join(parent, proposed.name);
+        try {
+            fs.mkdirSync(created);
+        } catch (err) {
+            if (err.code === 'EEXIST') {
+                return sendErr(res, 409, `Something already exists here named '${proposed.name}'`);
+            }
+            if (err.code === 'EACCES' || err.code === 'EPERM') {
+                return sendErr(res, 403, `Permission denied creating directory: ${created}`);
+            }
+            return sendErr(res, 400, `Directory could not be created: ${created}`);
+        }
+
+        // The listing of the NEW directory, not a receipt: the picker reuses
+        // `readBrowsePayload` on it and is looking inside the folder it just made
+        // without a second request (AC #2).
+        const listing = listDirectory(created);
+        if (!listing.ok) return sendErr(res, listing.status, listing.error);
+
+        sendOk(res, listing.data, 201);
+    } catch (err) {
+        sendErr(res, 400, err.message);
     }
 });
 
@@ -1362,10 +1823,11 @@ app.get('/api/persona-logs', (req, res) => {
 // --- 8. MYVIBE.MD FILE READER ---
 app.get('/api/myvibe-md', (req, res) => {
     try {
-        // Resolve from process.cwd() — the same root the generator writes to and
-        // where .vibe/project.db lives (AD-1) — and regenerate before serving so
-        // the response always reflects the latest live schema (AD-3).
-        const filePath = path.join(process.cwd(), 'MYVIBE.md');
+        const activeProj = (() => {
+            try { return db.prepare("SELECT directory FROM projects WHERE status = 'ACTIVE' ORDER BY rowid DESC LIMIT 1").get(); } catch (err) { return null; }
+        })();
+        const projectDir = (activeProj && activeProj.directory && fs.existsSync(activeProj.directory)) ? activeProj.directory : process.cwd();
+        const filePath = path.join(projectDir, 'MYVIBE.md');
         db.regeneratePromptBridge(db, filePath);
         if (fs.existsSync(filePath)) {
             const content = fs.readFileSync(filePath, 'utf-8');

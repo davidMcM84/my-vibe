@@ -215,7 +215,7 @@ switch (command) {
         // for verification to find. Mirrors POST /api/projects/init.
         try {
             db.transaction(() => {
-                db.prepare("INSERT INTO projects (id, name, vision, status) VALUES (?, ?, ?, 'ACTIVE')").run(projId, name, vision || `Initialized project ${name}`);
+                db.prepare("INSERT INTO projects (id, name, vision, status, directory) VALUES (?, ?, ?, 'ACTIVE', ?)").run(projId, name, vision || `Initialized project ${name}`, process.cwd());
 
                 db.prepare(`
                     INSERT INTO system_context (id, project_id, context_key, title, content_markdown)

@@ -98,7 +98,17 @@ function buildActiveMetrics(db) {
 // Assemble and synchronously write MYVIBE.md (AC #3). outputPath defaults to
 // the project root resolved from process.cwd() — same rule as .vibe (AD-1) —
 // so `npx myvibe init` writes into the user's project, not the package dir.
-function generateMasterPrompt(db, outputPath = path.join(process.cwd(), 'MYVIBE.md')) {
+function generateMasterPrompt(db, outputPath = undefined) {
+    if (!outputPath) {
+        const activeProj = (() => {
+            try { return db.prepare("SELECT directory FROM projects WHERE status = 'ACTIVE' ORDER BY rowid DESC LIMIT 1").get(); } catch (err) { return null; }
+        })();
+        if (activeProj && activeProj.directory && fs.existsSync(activeProj.directory)) {
+            outputPath = path.join(activeProj.directory, 'MYVIBE.md');
+        } else {
+            outputPath = path.join(process.cwd(), 'MYVIBE.md');
+        }
+    }
     const content = `# MYVIBE MASTER PROMPT BRIDGE
 
 ${buildHeaderTable(db)}

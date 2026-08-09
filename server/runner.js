@@ -748,10 +748,31 @@ async function executeWorkflowRun(runId, story, { workflow, agent, model, target
     // has no business in either.
     appendLogNow(runId, `${stamp()} Spawning ${spec.command} ${spec.args.join(' ')}\n`);
 
+    let runnerCwd = cleanText(process.env.MYVIBE_RUNNER_CWD);
+    if (!runnerCwd && targetProject) {
+        try {
+            const targetProj = db.prepare('SELECT directory FROM projects WHERE id = ?').get(targetProject);
+            if (targetProj && targetProj.directory && fs.existsSync(targetProj.directory)) {
+                runnerCwd = targetProj.directory;
+            }
+        } catch (err) {}
+    }
+    if (!runnerCwd) {
+        try {
+            const activeProj = db.prepare("SELECT directory FROM projects WHERE status = 'ACTIVE' ORDER BY rowid DESC LIMIT 1").get();
+            if (activeProj && activeProj.directory && fs.existsSync(activeProj.directory)) {
+                runnerCwd = activeProj.directory;
+            }
+        } catch (err) {}
+    }
+    if (!runnerCwd) {
+        runnerCwd = process.cwd();
+    }
+
     let child;
     try {
         child = spawn(spec.command, argv, {
-            cwd: cleanText(process.env.MYVIBE_RUNNER_CWD) || process.cwd(),
+            cwd: runnerCwd,
             env: {
                 ...process.env,
                 MYVIBE_RUN_ID: runId,
