@@ -230,6 +230,16 @@ function initDb() {
     if (!hasDirectory) {
         db.exec("ALTER TABLE projects ADD COLUMN directory TEXT");
     }
+    // STORY-719: the other half of "what code does this project govern?". Left
+    // nullable and with no default for the same reason `directory` is — an
+    // unlinked project is a normal, permanent state, not a row awaiting repair,
+    // so there is nothing to backfill and no boot-time repair pass for it. The
+    // stored form is the `owner/repo` slug alone; server/project-link.js folds
+    // every other spelling onto it before the write.
+    const hasGithubRepo = projectsColumns.some(c => c.name === 'github_repo');
+    if (!hasGithubRepo) {
+        db.exec("ALTER TABLE projects ADD COLUMN github_repo TEXT");
+    }
 
     // Runs are only validated at the HTTP boundary, so a database written before
     // that guard existed can still hold a retired id (`claude-3-5-sonnet`) that
@@ -249,6 +259,9 @@ function initDb() {
     // seedWorkflowConfigs() below, so a legacy row is renamed and then counted
     // as present rather than having a canonical duplicate inserted beside it.
     repairWorkflowConfigStages();
+
+    // Ensure all projects carry starter architecture invariants if none exist
+    repairMissingProjectInvariants();
 
     // Compound Multi-Tenant Indexes for Fast, Isolated Querying
     db.exec(`
@@ -478,6 +491,44 @@ function repairWorkflowConfigStages() {
     })();
 }
 
+/**
+ * Backfills starter architecture invariants for any existing projects that have 0 invariants.
+ */
+function repairMissingProjectInvariants() {
+    db.transaction(() => {
+        const projects = db.prepare('SELECT id FROM projects').all();
+        const check = db.prepare('SELECT COUNT(*) as count FROM architecture_invariants WHERE project_id = ?');
+        const insert = db.prepare(`
+            INSERT INTO architecture_invariants (id, project_id, category, rule_title, rule_description, rationale)
+            VALUES (?, ?, ?, ?, ?, ?)
+        `);
+
+        for (const p of projects) {
+            if (check.get(p.id).count === 0) {
+                const id1 = 'inv_' + Math.random().toString(36).slice(2, 10);
+                const id2 = 'inv_' + Math.random().toString(36).slice(2, 10);
+                insert.run(
+                    id1,
+                    p.id,
+                    'DATA_MODEL',
+                    'Single Local SQLite DB',
+                    'All project state must be read and mutated via .vibe/project.db',
+                    'Eliminates markdown context drift and token overhead'
+                );
+                insert.run(
+                    id2,
+                    p.id,
+                    'AI_PROTOCOL',
+                    'Mandatory SQL State Mutations',
+                    'AI agents MUST run SQL UPDATE statements whenever story or task state changes',
+                    'Keeps the visual dashboard in sync with AI coding progress'
+                );
+                console.error(`🔧 Backfilled starter architecture invariants for project: ${p.id}`);
+            }
+        }
+    })();
+}
+
 // STORY-301: the Kanban column → BMAD workflow map a new project starts with.
 // Single source of truth for both seeding paths in initDb(); the runner defaults
 // match the /api/workflow-configs PUT defaults so a config written through the
@@ -653,3 +704,11 @@ module.exports = db;
 module.exports.regeneratePromptBridge = regeneratePromptBridge;
 // Back-compat alias for standalone/programmatic re-generation (Story 1.2, AD-3)
 module.exports.generateMyVibeMd = regeneratePromptBridge;
+// STORY-720: an imported project needs the same Kanban automation rows a
+// scaffolded one gets, and the seeding rule (which stages, which workflow, which
+// runner, and the idempotent per-stage top-up) lives here. Exporting it is what
+// keeps the import route from growing a second, drifting copy of that policy.
+// It is already idempotent per (project_id, stage) and opens its own
+// transaction, which better-sqlite3 nests as a SAVEPOINT when the caller is
+// already inside one — so an import that fails afterwards rolls these back too.
+module.exports.seedWorkflowConfigs = seedWorkflowConfigs;

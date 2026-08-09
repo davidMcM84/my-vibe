@@ -366,6 +366,9 @@ app.post('/api/projects/init', (req, res) => {
         // audit record for all of it — commits or rolls back as one unit, so a
         // failure part-way through can never leave a half-initialized project behind
         db.transaction(() => {
+            // 0. Deactivate previous active projects so only the new project is ACTIVE
+            db.prepare("UPDATE projects SET status = 'INACTIVE' WHERE status = 'ACTIVE'").run();
+
             // 1. Create Project
             db.prepare(`
                 INSERT INTO projects (id, name, vision, status, github_repo, directory)
@@ -402,6 +405,14 @@ app.post('/api/projects/init', (req, res) => {
                 INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model)
                 VALUES (?, ?, ?, ?, ?, 'Initial Setup & Architecture Validation', 'As a developer, I want the project structure seeded in SQLite so that BMAD agents can operate immediately', 'Database tables seeded and verified', 'IN_PROGRESS', 'john', ?, ?)
             `).run(storyId, projId, epicId, sprintId, storyKey, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT));
+
+            // 4b. Seed Starter Architecture Invariants
+            db.prepare(`
+                INSERT INTO architecture_invariants (id, project_id, category, rule_title, rule_description, rationale)
+                VALUES
+                (?, ?, 'DATA_MODEL', 'Single Local SQLite DB', 'All project state must be read and mutated via .vibe/project.db', 'Eliminates markdown context drift and token overhead'),
+                (?, ?, 'AI_PROTOCOL', 'Mandatory SQL State Mutations', 'AI agents MUST run SQL UPDATE statements whenever story or task state changes', 'Keeps the visual dashboard in sync with AI coding progress')
+            `).run('inv_' + uuidv4().slice(0, 8), projId, 'inv_' + uuidv4().slice(0, 8), projId);
 
             // 5. Audit Log
             auditLog(projId, persona, 'INIT',

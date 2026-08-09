@@ -215,6 +215,7 @@ switch (command) {
         // for verification to find. Mirrors POST /api/projects/init.
         try {
             db.transaction(() => {
+                db.prepare("UPDATE projects SET status = 'INACTIVE' WHERE status = 'ACTIVE'").run();
                 db.prepare("INSERT INTO projects (id, name, vision, status, directory) VALUES (?, ?, ?, 'ACTIVE', ?)").run(projId, name, vision || `Initialized project ${name}`, process.cwd());
 
                 db.prepare(`
@@ -240,6 +241,13 @@ switch (command) {
                     INSERT INTO stories (id, project_id, epic_id, sprint_id, story_key, title, user_story_text, acceptance_criteria, status, assigned_persona, assigned_agent, assigned_model)
                     VALUES (?, ?, ?, ?, ?, 'Initial Setup & Architecture Validation', 'As a developer, I want project structure seeded in SQLite', 'Tables seeded', 'IN_PROGRESS', 'john', ?, ?)
                 `).run(storyId, projId, epicId, sprintId, storyKey, DEFAULT_AGENT, defaultModelFor(DEFAULT_AGENT));
+
+                db.prepare(`
+                    INSERT INTO architecture_invariants (id, project_id, category, rule_title, rule_description, rationale)
+                    VALUES
+                    (?, ?, 'DATA_MODEL', 'Single Local SQLite DB', 'All project state must be read and mutated via .vibe/project.db', 'Eliminates markdown context drift and token overhead'),
+                    (?, ?, 'AI_PROTOCOL', 'Mandatory SQL State Mutations', 'AI agents MUST run SQL UPDATE statements whenever story or task state changes', 'Keeps the visual dashboard in sync with AI coding progress')
+                `).run('inv_' + uuidv4().slice(0, 8), projId, 'inv_' + uuidv4().slice(0, 8), projId);
 
                 const safeName = name.replace(/'/g, "''");
                 db.prepare(`

@@ -48,6 +48,7 @@ const SEED_ROW_CHECKS = [
     { table: 'sprints', column: 'project_id', min: 1 },
     { table: 'epics', column: 'project_id', min: 1 },
     { table: 'stories', column: 'project_id', min: 1 },
+    { table: 'architecture_invariants', column: 'project_id', min: 1 },
     { table: 'headers', column: 'project_id', min: 1 },
     { table: 'persona_logs', column: 'project_id', min: 1, and: "action_type = 'INIT'" },
 ];
